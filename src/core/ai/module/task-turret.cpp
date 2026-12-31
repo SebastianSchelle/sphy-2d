@@ -3,6 +3,7 @@
 #include <comp-turret.hpp>
 #include <mod-manager.hpp>
 #include <sector.hpp>
+#include <sys-turret.hpp>
 
 namespace ai
 {
@@ -73,6 +74,21 @@ bool Turret::findBestTarget(TaskFunArgs* args,
                 float score = scoreFunction(scoreArgs);
                 if (score > 0.0f)
                 {
+                    // Skip targets the turret can not rotate to
+                    const auto aimAngle =
+                        ecs::calcTurretAimAngle(args->ptrHandle,
+                                                reg,
+                                                turretData,
+                                                *transform,
+                                                module->parent,
+                                                entity);
+                    if (!aimAngle
+                        || !smath::angleInLimits(*aimAngle,
+                                                 turretData.minAngle,
+                                                 turretData.maxAngle))
+                    {
+                        return;
+                    }
                     if (score < bestTarget.score)
                     {
                         bestTarget.entityId = reg->get<ecs::EntityId>(entity);

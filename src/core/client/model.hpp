@@ -314,6 +314,8 @@ class Model
                                const vector<RealtimeDrawBounds>& drawBounds);
     void drawColliders(gfx::RenderEngine& renderer,
                        const vector<RealtimeDrawBounds>& drawBounds);
+    void drawTurretAngles(gfx::RenderEngine& renderer,
+                          const vector<RealtimeDrawBounds>& drawBounds);
     void drawTexture(gfx::RenderEngine& renderer,
                      const GenericHandle texture,
                      float rot,

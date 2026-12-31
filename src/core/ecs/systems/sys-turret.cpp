@@ -35,8 +35,18 @@ static inline float gotoAngle(gobj::mdata::Turret& libTurretData,
                               float dt)
 {
     const float maxStep = libTurretData.rotSpeed * dt;
-    const float delta = smath::angleError(tgtAngle, currentAngle);
-    return currentAngle + std::clamp(delta, -maxStep, maxStep);
+    const float min = libTurretData.minAngle;
+    const float max = libTurretData.maxAngle;
+    if (smath::isFullCircle(min, max))
+    {
+        const float delta = smath::angleError(tgtAngle, currentAngle);
+        return currentAngle + std::clamp(delta, -maxStep, maxStep);
+    }
+    // The shortest path could lead through the blocked sector, so move
+    // linearly inside of the limits
+    const float current = smath::angleLimit(currentAngle, min, max);
+    const float delta = smath::angleLimit(tgtAngle, min, max) - current;
+    return current + std::clamp(delta, -maxStep, maxStep);
 }
 
 inline static void calcExit(const ecs::Transform& parentTr,
@@ -85,6 +95,35 @@ inline vec2 getEntityVel(ecs::PtrHandle* ptrHandle,
     return parVel;
 }
 
+std::optional<float> calcTurretAimAngle(PtrHandle* ptrHandle,
+                                        entt::registry* reg,
+                                        const gobj::mdata::Turret& turretData,
+                                        const Transform& trSelf,
+                                        EntityId parent,
+                                        entt::entity target)
+{
+    const auto* trTgt = reg->try_get<Transform>(target);
+    if (!trTgt)
+    {
+        return std::nullopt;
+    }
+    if (turretData.type != def::TurretType::Projectile)
+    {
+        return aimToTarget(trSelf, trTgt->pos);
+    }
+    const auto& projectileData =
+        std::get<gobj::mdata::Turret::ProjectileData>(turretData.data);
+    const auto* phyTgt = reg->try_get<PhysicsBody>(target);
+    const vec2 tgtVel = phyTgt ? phyTgt->vel : vec2(0.0f, 0.0f);
+    const vec2 dir =
+        smath::calculateInterceptDirection(trSelf.pos,
+                                           trTgt->pos,
+                                           getEntityVel(ptrHandle, reg, parent),
+                                           projectileData.exitSpeed,
+                                           tgtVel);
+    return atan2f(-dir.x, dir.y) - trSelf.rot;
+}
+
 void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
 {
     auto* reg = sector->getRegistry()->getRegistry();
@@ -109,7 +148,10 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                     {
                         Turret::AngleData& angleData =
                             std::get<Turret::AngleData>(turret.aimData);
-                        turret.currentAngle = angleData.angle;
+                        turret.currentAngle =
+                            smath::angleLimit(angleData.angle,
+                                              libTurretData.minAngle,
+                                              libTurretData.maxAngle);
                     }
                     break;
                     case Turret::AimMode::Player:
@@ -135,46 +177,15 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                             turret.fireMode = Turret::FireMode::None;
                             return;
                         }
-                        auto* trTgt =
-                            sector->getRegistry()
-                                ->getRegistry()
-                                ->try_get<ecs::Transform>(slot->entity);
-                        if (trTgt)
+                        const auto aimAngle = calcTurretAimAngle(ptrHandle,
+                                                                 reg,
+                                                                 libTurretData,
+                                                                 transform,
+                                                                 module.parent,
+                                                                 slot->entity);
+                        if (aimAngle)
                         {
-                            float tgtAngle;
-                            if (libTurretData.type
-                                == def::TurretType::Projectile)
-                            {
-                                gobj::mdata::Turret::ProjectileData&
-                                    projectileData = std::get<
-                                        gobj::mdata::Turret::ProjectileData>(
-                                        libTurretData.data);
-                                const vec2 tgtPos = trTgt->pos;
-                                const vec2 exitPos = transform.pos;
-                                const vec2 parVel =
-                                    getEntityVel(ptrHandle, reg, module.parent);
-
-                                auto* phyTgt = sector->getRegistry()
-                                                   ->getRegistry()
-                                                   ->try_get<ecs::PhysicsBody>(
-                                                       slot->entity);
-                                const vec2 tgtVel =
-                                    phyTgt ? phyTgt->vel : vec2(0.0f, 0.0f);
-                                const vec2 dir =
-                                    smath::calculateInterceptDirection(
-                                        exitPos,
-                                        tgtPos,
-                                        parVel,
-                                        projectileData.exitSpeed,
-                                        tgtVel);
-                                tgtAngle =
-                                    atan2f(-dir.x, dir.y) - transform.rot;
-                            }
-                            else
-                            {
-                                const vec2 tgtPos = trTgt->pos;
-                                tgtAngle = aimToTarget(transform, tgtPos);
-                            }
+                            const float tgtAngle = *aimAngle;
                             turret.currentAngle = gotoAngle(libTurretData,
                                                             turret.currentAngle,
                                                             tgtAngle,
@@ -182,6 +193,8 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                             switch (turret.fireMode)
                             {
                                 case Turret::FireMode::AutoAngle:
+                                    // Compares the unrestricted angle: no
+                                    // firing if the limits prevent aiming
                                     turret.isFiring =
                                         fabsf(smath::angleError(
                                             tgtAngle, turret.currentAngle))

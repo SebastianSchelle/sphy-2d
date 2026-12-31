@@ -364,6 +364,39 @@ inline float angleError(float target, float current)
     return error - M_PI;
 }
 
+/** True if [min, max] covers the full circle, i.e. does not restrict anything. */
+inline bool isFullCircle(float min, float max)
+{
+    return max - min >= 2.0f * M_PIf - 1e-4f;
+}
+
+/**
+ * Restrict an angle to [min, max], with -pi <= min <= 0 <= max <= pi.
+ * Out of range angles snap to the limit that is closer on the circle.
+ * The result is wrapped to [-pi, pi], unless the range is the full circle.
+ */
+inline float angleLimit(float angle, float min, float max)
+{
+    if (isFullCircle(min, max))
+    {
+        return angle;
+    }
+    const float wrapped = angleError(angle, 0.0f);
+    if (wrapped >= min && wrapped <= max)
+    {
+        return wrapped;
+    }
+    return fabsf(angleError(wrapped, min)) < fabsf(angleError(wrapped, max))
+               ? min
+               : max;
+}
+
+/** True if the angle is inside [min, max], see angleLimit(). */
+inline bool angleInLimits(float angle, float min, float max)
+{
+    return fabsf(angleError(angle, angleLimit(angle, min, max))) < 1e-4f;
+}
+
 inline float angleClamp(float angle)
 {
     if (angle > 2 * M_PIf)

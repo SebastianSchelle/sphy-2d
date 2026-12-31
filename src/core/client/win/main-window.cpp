@@ -1049,6 +1049,7 @@ void MainWindow::updateDebugDataModel(float deltaTimeSec, bool ptrOverUi)
     overlays |= overlayData.enableColliders ? dbgdraw::Colliders : 0;
     overlays |= overlayData.enableSweepBoxes ? dbgdraw::SweepBoxes : 0;
     overlays |= overlayData.enableCollPrediction ? dbgdraw::CollPrediction : 0;
+    overlays |= overlayData.enableTurretAngles ? dbgdraw::TurretAngles : 0;
     model.setOverlays(overlays);
     debugData.viewData.sectorOffsetX = renderEngine.getSectorOffsetX();
     debugData.viewData.sectorOffsetY = renderEngine.getSectorOffsetY();
@@ -1261,6 +1262,8 @@ void MainWindow::setupDataModelDebug()
                                      &UiDbgOverlayData::enableSweepBoxes);
             md_handle.RegisterMember("enableCollPrediction",
                                      &UiDbgOverlayData::enableCollPrediction);
+            md_handle.RegisterMember("enableTurretAngles",
+                                     &UiDbgOverlayData::enableTurretAngles);
         }
         debugConstructor.Bind("overlayData", &debugData.overlayData);
 

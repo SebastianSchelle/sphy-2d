@@ -173,6 +173,7 @@ struct UiDbgOverlayData
     bool enableColliders = false;
     bool enableSweepBoxes = false;
     bool enableCollPrediction = false;
+    bool enableTurretAngles = false;
 };
 
 struct UiDebugData

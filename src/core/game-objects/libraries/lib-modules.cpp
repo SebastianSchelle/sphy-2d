@@ -168,6 +168,23 @@ Turret Turret::fromYaml(const YAML::Node& node,
         static_cast<uint8_t>(std::min<size_t>(255, turret.barrelExits.size()));
     TRY_YAML_DICT(turret.rotSpeed, node["rot-speed"], turret.rotSpeed);
 
+    float minAngleDeg = -180.0f;
+    float maxAngleDeg = 180.0f;
+    TRY_YAML_DICT(minAngleDeg, node["min-angle"], minAngleDeg);
+    TRY_YAML_DICT(maxAngleDeg, node["max-angle"], maxAngleDeg);
+    if (minAngleDeg < -180.0f || minAngleDeg > 0.0f || maxAngleDeg < 0.0f
+        || maxAngleDeg > 180.0f)
+    {
+        LG_W("Turret angle limits [{}, {}] invalid, expected "
+             "-180 <= min-angle <= 0 <= max-angle <= 180; clamping",
+             minAngleDeg,
+             maxAngleDeg);
+        minAngleDeg = std::clamp(minAngleDeg, -180.0f, 0.0f);
+        maxAngleDeg = std::clamp(maxAngleDeg, 0.0f, 180.0f);
+    }
+    turret.minAngle = smath::degToRad(minAngleDeg);
+    turret.maxAngle = smath::degToRad(maxAngleDeg);
+
     switch (turret.type)
     {
         case def::TurretType::Projectile:

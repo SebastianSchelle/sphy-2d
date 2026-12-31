@@ -30,6 +30,7 @@ constexpr Overlays SweepBoxes = 0x0002;
 constexpr Overlays CollPrediction = 0x0004;
 /** Drawn from data the client already has, never requested from the server */
 constexpr Overlays Colliders = 0x0008;
+constexpr Overlays TurretAngles = 0x0010;
 constexpr Overlays ServerOverlays =
     BroadphaseTree | SweepBoxes | CollPrediction;
 

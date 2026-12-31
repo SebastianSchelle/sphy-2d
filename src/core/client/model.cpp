@@ -844,6 +844,10 @@ void Model::drawRealtime(gfx::RenderEngine& renderer,
     {
         drawColliders(renderer, bounds);
     }
+    if (overlays & dbgdraw::TurretAngles)
+    {
+        drawTurretAngles(renderer, bounds);
+    }
     if (overlays & dbgdraw::ServerOverlays)
     {
         debugOverlay.draw(renderer, world, rendertime, overlays);
@@ -1314,6 +1318,100 @@ void Model::drawColliders(gfx::RenderEngine& renderer,
                 return true;
             });
     }
+}
+
+void Model::drawTurretAngles(gfx::RenderEngine& renderer,
+                             const vector<RealtimeDrawBounds>& drawBounds)
+{
+    constexpr uint32_t colorCircle = 0x80ffffff;
+    constexpr uint32_t colorCenter = 0xc000ff00;
+    constexpr uint32_t colorLimit = 0xc00080ff;
+    constexpr float minRadius = 2.5f;
+    const float px = 1.0f / renderer.getWorldZoom();
+    auto& reg = clientRegistry.getRegistry();
+    reg.view<TransformHist, ecs::Hull, ecs::Collider>().each(
+        [&](const TransformHist& trHist,
+            const ecs::Hull& hull,
+            const ecs::Collider& coll)
+        {
+            auto* collider =
+                modManager->getColliderLib().getItem(coll.colliderHandle);
+            ClientTransform clitr;
+            if (!collider
+                || !trHist.interpolate(rendertime, clitr, {.world = &world}))
+            {
+                return;
+            }
+            const auto& tr = clitr.tr;
+            const float maxDist = collider->getSimpleMaxDist();
+            const con::AABB aabb{.lower = tr.pos - vec2(maxDist, maxDist),
+                                 .upper = tr.pos + vec2(maxDist, maxDist)};
+            if (std::none_of(drawBounds.begin(),
+                             drawBounds.end(),
+                             [&](const RealtimeDrawBounds& bounds)
+                             {
+                                 return bounds.sectorId == clitr.sectorId
+                                        && bounds.aabb.overlaps(aabb);
+                             }))
+            {
+                return;
+            }
+            const vec2 shipPos =
+                world.getWorldPosSectorOffset(clitr.sectorId,
+                                              renderer.getSectorOffsetX(),
+                                              renderer.getSectorOffsetY())
+                + tr.pos;
+            for (const auto& modRef : hull.modules)
+            {
+                const game_entity entity =
+                    clientRegistry.getEntity(modRef.entityId);
+                if (entity == entt::null)
+                {
+                    continue;
+                }
+                const auto* anchor = reg.try_get<ecs::AnchorFixed>(entity);
+                const auto* module = reg.try_get<ecs::Module>(entity);
+                const auto* moduleItem =
+                    module ? modManager->getModuleLib().getItem(
+                                 gobj::ModuleHandle(module->moduleHandle))
+                           : nullptr;
+                const auto* turret =
+                    moduleItem
+                        ? std::get_if<gobj::mdata::Turret>(&moduleItem->data)
+                        : nullptr;
+                if (!anchor || !turret)
+                {
+                    continue;
+                }
+                // Slightly larger than the barrel
+                float radius = minRadius;
+                for (const auto& exit : turret->barrelExits)
+                {
+                    radius = std::max(radius, 1.3f * glm::length(exit));
+                }
+                const vec2 pos =
+                    shipPos + smath::rotateVec2(anchor->pos, tr.rot);
+                const float mountRot = tr.rot + anchor->rot;
+                auto drawAngle = [&](float angle, uint32_t color)
+                {
+                    renderer.drawLine(pos,
+                                      pos
+                                          + smath::rotateVec2(
+                                              vec2(0.0f, radius),
+                                              mountRot + angle),
+                                      color,
+                                      2.0f * px);
+                };
+                // The ellipse shader draws half of the given thickness
+                renderer.drawEllipse(pos,
+                                     vec2(2.0f * radius, 2.0f * radius),
+                                     colorCircle,
+                                     4.0f * px);
+                drawAngle(turret->minAngle, colorLimit);
+                drawAngle(turret->maxAngle, colorLimit);
+                drawAngle(0.0f, colorCenter);
+            }
+        });
 }
 
 void Model::drawStationTextures(gfx::RenderEngine& renderer,

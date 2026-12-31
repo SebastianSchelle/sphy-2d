@@ -114,6 +114,8 @@ constexpr const char* kTurretProjectileYamlKey = "projectile";
 constexpr const char* kTurretMissileYamlKey = "missile";
 constexpr const char* kTurretNumBarrelsYamlKey = "num-barrels";
 constexpr const char* kTurretRotSpeedYamlKey = "rot-speed";
+constexpr const char* kTurretMinAngleYamlKey = "min-angle";
+constexpr const char* kTurretMaxAngleYamlKey = "max-angle";
 constexpr const char* kTurretBeamColorYamlKey = "beam-color";
 constexpr const char* kTurretArcColorYamlKey = "arc-color";
 constexpr const char* kModuleBaseTextureYamlKey = "base-texture";
@@ -949,6 +951,10 @@ void parseModuleInfoNumericFields(ModuleInfo& info)
         info.turretType = string(magic_enum::enum_name(info.turretTypeVal));
     }
     tryParseFloat(info.turretRotSpeed, info.turretRotSpeedVal);
+    tryParseFloat(info.turretMinAngle, info.turretMinAngleVal);
+    tryParseFloat(info.turretMaxAngle, info.turretMaxAngleVal);
+    info.turretMinAngleVal = std::clamp(info.turretMinAngleVal, -180.0f, 0.0f);
+    info.turretMaxAngleVal = std::clamp(info.turretMaxAngleVal, 0.0f, 180.0f);
     tryParseFloat(info.turretExitSpeed, info.turretExitSpeedVal);
     tryParseFloat(info.turretReloadTime, info.turretReloadTimeVal);
     tryParseFloat(info.turretDps, info.turretDpsVal);
@@ -959,6 +965,8 @@ void parseModuleInfoNumericFields(ModuleInfo& info)
     tryParseUint32Text(info.turretBeamColor, info.turretBeamColorVal);
     tryParseUint32Text(info.turretArcColor, info.turretArcColorVal);
     floatToString(info.turretRotSpeedVal, info.turretRotSpeed, 2);
+    floatToString(info.turretMinAngleVal, info.turretMinAngle, 2);
+    floatToString(info.turretMaxAngleVal, info.turretMaxAngle, 2);
     floatToString(info.turretExitSpeedVal, info.turretExitSpeed, 2);
     floatToString(info.turretReloadTimeVal, info.turretReloadTime, 2);
     floatToString(info.turretDpsVal, info.turretDps, 2);
@@ -1158,6 +1166,8 @@ void writeModuleDataYaml(YAML::Node& dataNode, const ModuleInfo& info)
             dataNode[kTurretTypeYamlKey] = info.turretType;
             dataNode[kTurretNumBarrelsYamlKey] = info.turretNumBarrelsVal;
             dataNode[kTurretRotSpeedYamlKey] = info.turretRotSpeedVal;
+            dataNode[kTurretMinAngleYamlKey] = info.turretMinAngleVal;
+            dataNode[kTurretMaxAngleYamlKey] = info.turretMaxAngleVal;
             switch (info.turretTypeVal)
             {
                 case def::TurretType::Laser:
@@ -2681,6 +2691,10 @@ void ModdingTools::setupDataModel(ui::UserInterface& userInterface)
                                     &ModuleInfo::turretNumBarrels);
         moduleHandle.RegisterMember("turretRotSpeed",
                                     &ModuleInfo::turretRotSpeed);
+        moduleHandle.RegisterMember("turretMinAngle",
+                                    &ModuleInfo::turretMinAngle);
+        moduleHandle.RegisterMember("turretMaxAngle",
+                                    &ModuleInfo::turretMaxAngle);
         moduleHandle.RegisterMember("turretExitSpeed",
                                     &ModuleInfo::turretExitSpeed);
         moduleHandle.RegisterMember("turretReloadTime",
@@ -5152,6 +5166,10 @@ bool ModdingTools::loadModuleDataFromPath(const string& path)
         moduleInfo.turretNumBarrelsVal = 0;
         moduleInfo.turretRotSpeed = "1";
         moduleInfo.turretRotSpeedVal = 1.0f;
+        moduleInfo.turretMinAngle = "-180";
+        moduleInfo.turretMinAngleVal = -180.0f;
+        moduleInfo.turretMaxAngle = "180";
+        moduleInfo.turretMaxAngleVal = 180.0f;
         const YAML::Node dataNode = modNode["data"];
         if (dataNode && dataNode.IsMap())
         {
@@ -5198,6 +5216,22 @@ bool ModdingTools::loadModuleDataFromPath(const string& path)
                     dataNode[kTurretRotSpeedYamlKey].as<float>();
                 floatToString(moduleInfo.turretRotSpeedVal,
                               moduleInfo.turretRotSpeed,
+                              2);
+            }
+            if (dataNode[kTurretMinAngleYamlKey])
+            {
+                moduleInfo.turretMinAngleVal =
+                    dataNode[kTurretMinAngleYamlKey].as<float>();
+                floatToString(moduleInfo.turretMinAngleVal,
+                              moduleInfo.turretMinAngle,
+                              2);
+            }
+            if (dataNode[kTurretMaxAngleYamlKey])
+            {
+                moduleInfo.turretMaxAngleVal =
+                    dataNode[kTurretMaxAngleYamlKey].as<float>();
+                floatToString(moduleInfo.turretMaxAngleVal,
+                              moduleInfo.turretMaxAngle,
                               2);
             }
             if (dataNode[kTurretProjectileYamlKey])

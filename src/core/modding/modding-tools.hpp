@@ -239,6 +239,11 @@ struct ModuleInfo
     /** `data.rot-speed` — turret traverse rate (rad/s). */
     string turretRotSpeed = "1";
     float turretRotSpeedVal = 1.0f;
+    /** `data.min-angle` / `data.max-angle` — rotation limits (deg), 0 = forward. */
+    string turretMinAngle = "-180";
+    float turretMinAngleVal = -180.0f;
+    string turretMaxAngle = "180";
+    float turretMaxAngleVal = 180.0f;
     /** Projectile-like turret params (`proj-dmg`, `exit-speed`, `reload-time`). */
     string turretExitSpeed = "1000";
     float turretExitSpeedVal = 1000.0f;

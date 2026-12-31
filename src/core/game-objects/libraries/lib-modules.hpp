@@ -160,6 +160,10 @@ struct Turret
     uint8_t numBarrels = 1;
     vector<vec2> barrelExits;
     float rotSpeed = 1.0f;
+    // Rotation limits [rad] relative to the mount direction (0 = forward),
+    // -pi <= minAngle <= 0 <= maxAngle <= pi
+    float minAngle = -M_PIf;
+    float maxAngle = M_PIf;
     float range = 1.0f;
     static Turret fromYaml(
         const YAML::Node& node,
