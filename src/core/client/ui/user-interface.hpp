@@ -62,6 +62,8 @@ class ChatInputChangeListener;
 class UserInterface
 {
   public:
+    static constexpr const char* kInteractEntryId = "interact";
+
     UserInterface(cfg::ConfigManager& config, ecs::PtrHandle* ptrHandle);
     ~UserInterface();
     bool init(glm::ivec2 windowSize);
@@ -92,8 +94,11 @@ class UserInterface
     void menuPush(const string& id, const string& title);
     void tipsShow();
     void tipsHide();
-    void interactShow(const vec2& pos);
+    /** Opens the context menu at pos (screen px). No entries: no menu. */
+    void interactShow(const vec2& pos, vector<InteractEntry> entries);
     void interactHide();
+    /** Closes the context menu and runs the action of the clicked entry. */
+    void interactTrigger(size_t index);
     void showConnecting();
     void hideConnecting();
     void hideTabListMap();
@@ -185,6 +190,7 @@ class UserInterface
     bool tabListMap = false;
 
     DocumentStack<string> menuStack;
+    vector<InteractEntry> interactEntries;
 
     cfg::ConfigManager& config;
     ChatData chatData;

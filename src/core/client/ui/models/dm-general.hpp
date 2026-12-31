@@ -6,6 +6,7 @@
 #include "widgets.hpp"
 #include <RmlUi/Core/Context.h>
 #include <RmlUi/Core/ElementDocument.h>
+#include <functional>
 #include <std-inc.hpp>
 
 namespace ui
@@ -20,6 +21,28 @@ struct DmTips
         if (auto handle = constructor.RegisterStruct<DmTips>())
         {
             handle.RegisterMember("tip", &DmTips::tip);
+        }
+    }
+};
+
+/** One entry of the interaction context menu. */
+struct InteractEntry
+{
+    string label;
+    std::function<void()> action;
+};
+
+struct DmInteract
+{
+    vector<widget::Button> entries;
+
+    static void RegisterType(Rml::DataModelConstructor& constructor)
+    {
+        widget::Button::RegisterType(constructor);
+        constructor.RegisterArray<vector<widget::Button>>();
+        if (auto handle = constructor.RegisterStruct<DmInteract>())
+        {
+            handle.RegisterMember("entries", &DmInteract::entries);
         }
     }
 };

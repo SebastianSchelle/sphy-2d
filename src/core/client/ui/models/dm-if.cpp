@@ -15,6 +15,7 @@ void DmIf::setupDataModels()
 {
     setupMenu();
     setupTips();
+    setupInteract();
     // setupLoadGame();
 }
 
@@ -136,6 +137,25 @@ void DmIf::setupTips()
                             .data = {.tip = "[lorem400]"}};
     hTips = constTips.GetModelHandle();
     tips.setup(constTips, hTips, {});
+}
+
+void DmIf::setupInteract()
+{
+    auto constInteract = ui->getDataModel("interact");
+    DmWindow<DmInteract>::RegisterType(constInteract);
+    interact = DmWindow<DmInteract>{
+        .title = "", .movable = false, .closable = false};
+    hInteract = constInteract.GetModelHandle();
+    interact.setup(constInteract, hInteract, {});
+    interact.eventListener.registerOnclickFun(
+        UserInterface::kInteractEntryId,
+        [this](const vector<string>& args)
+        {
+            if (args.size())
+            {
+                ui->interactTrigger(std::stoul(args[0]));
+            }
+        });
 }
 
 // void DmIf::setupLoadGame()

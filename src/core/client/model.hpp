@@ -17,6 +17,7 @@
 #include <exchange-sequence.hpp>
 #include <net-shared.hpp>
 #include <obj-pool-client.hpp>
+#include <optional>
 #include <std-inc.hpp>
 #include <world.hpp>
 
@@ -35,6 +36,7 @@ class ModManager;
 namespace ui
 {
 class UserInterface;
+struct InteractEntry;
 }
 
 namespace sphyc
@@ -62,6 +64,21 @@ struct RealtimeDrawBounds
 {
     uint32_t sectorId;
     con::AABB aabb;
+};
+
+/** World object which was hit by the pointer. */
+struct InteractTarget
+{
+    enum class Type
+    {
+        Entity,  // ecs entity, see entityId
+        Item,    // item pool object, see poolHandle and item
+    };
+    Type type;
+    def::SectorCoords coords;
+    ecs::EntityId entityId = ecs::EntityId::Invalid();
+    GenericHandle32 poolHandle = GenericHandle32::Invalid();
+    gobj::ItemHandle item = gobj::ItemHandle::Invalid();
 };
 
 enum class AfterConnectState
@@ -138,6 +155,18 @@ class Model
 
     ecs::EntityId clickEntityAtWorldPos(gfx::RenderEngine& renderer,
                                         const def::SectorCoords& sectorCoords);
+    /**
+     * Finds the object with a collider (ecs or object pool) at sectorCoords.
+     * Currently selected entities are ignored.
+     */
+    std::optional<InteractTarget>
+    pickInteractTarget(gfx::RenderEngine& renderer,
+                       const def::SectorCoords& sectorCoords);
+    /**
+     * Decides which context menu entries are offered, depending on the selected
+     * entities and the clicked object. No entries: no context menu.
+     */
+    vector<ui::InteractEntry> buildInteractMenu(const InteractTarget& target);
     void selectEntitiesInsideRect(const def::SectorCoords& start,
                                   const def::SectorCoords& end);
     void clearSelectedEntities();
@@ -255,6 +284,11 @@ class Model
                                     size_t dataEndPos);
     void drawOverlayAABBs(gfx::RenderEngine& renderer, float zoom);
     bool shouldDrawRealtime(gfx::RenderEngine& renderer);
+    /** Checks collider (realtime) or map icon. Sets clitr if hit. */
+    bool hitTestEntity(gfx::RenderEngine& renderer,
+                       game_entity entity,
+                       const def::SectorCoords& sectorCoords,
+                       ClientTransform& clitr);
 
     // Map drawing
     void drawMapIcons(gfx::RenderEngine& renderer,

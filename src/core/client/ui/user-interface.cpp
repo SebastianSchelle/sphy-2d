@@ -535,15 +535,30 @@ void UserInterface::tipsHide()
     hideDocument("tips");
 }
 
-void UserInterface::interactShow(const vec2& pos)
+void UserInterface::interactShow(const vec2& pos, vector<InteractEntry> entries)
 {
+    if (entries.empty())
+    {
+        interactHide();
+        return;
+    }
+    interactEntries = std::move(entries);
+    auto& buttons = dmIf.interact.data.entries;
+    buttons.clear();
+    for (size_t i = 0; i < interactEntries.size(); ++i)
+    {
+        buttons.push_back({.id = kInteractEntryId,
+                           .args = std::to_string(i),
+                           .label = interactEntries[i].label});
+    }
+    dmIf.hInteract.DirtyAllVariables();
+
     auto doc = getDocument("interact");
     if (doc)
     {
         auto win = doc->GetElementById("window");
         if (win)
         {
-            LG_W("{}", pos);
             win->SetProperty("left", std::to_string((int)pos.x) + "px");
             win->SetProperty("top", std::to_string((int)pos.y) + "px");
         }
@@ -554,6 +569,17 @@ void UserInterface::interactShow(const vec2& pos)
 void UserInterface::interactHide()
 {
     hideDocument("interact");
+}
+
+void UserInterface::interactTrigger(size_t index)
+{
+    interactHide();
+    if (index < interactEntries.size() && interactEntries[index].action)
+    {
+        // Copy: the action may open another menu and replace the entries
+        auto action = interactEntries[index].action;
+        action();
+    }
 }
 
 void UserInterface::hideTabListMap()

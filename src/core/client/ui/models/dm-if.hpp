@@ -29,10 +29,12 @@ class DmIf
     // Data models
     DmWindow<DmMenu> menu;
     DmWindow<DmTips> tips;
+    DmWindow<DmInteract> interact;
     // DmWindow<DmLoadGame> loadGame;
     // Rml models
     Rml::DataModelHandle hMenu;
     Rml::DataModelHandle hTips;
+    Rml::DataModelHandle hInteract;
     // Rml::DataModelHandle hLoadGame;
 
   private:
@@ -44,6 +46,7 @@ class DmIf
 
     void setupMenu();
     void setupTips();
+    void setupInteract();
     // void setupLoadGame();
 };
 

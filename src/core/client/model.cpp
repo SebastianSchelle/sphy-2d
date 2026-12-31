@@ -1772,6 +1772,57 @@ void Model::reqAllComponents(ecs::EntityId entityId)
     mcomp.execute(sendQueue);
 }
 
+bool Model::hitTestEntity(gfx::RenderEngine& renderer,
+                          game_entity entity,
+                          const def::SectorCoords& sectorCoords,
+                          ClientTransform& clitr)
+{
+    auto& reg = clientRegistry.getRegistry();
+    const bool realtime = shouldDrawRealtime(renderer);
+    auto& trHist = reg.get<TransformHist>(entity);
+    // Map icons are also drawn with relaxed interpolation, see drawMapIcons
+    if (!trHist.interpolate(rendertime, clitr, {.world = &world})
+        && (realtime
+            || !trHist.interpolate(
+                rendertime, clitr, {.world = &world}, true)))
+    {
+        return false;
+    }
+    if (clitr.sectorId != world.sectorCoordsToId(sectorCoords.pos))
+    {
+        return false;
+    }
+    const ecs::Transform& tr = clitr.tr;
+    if (realtime)
+    {
+        return reg.get<ecs::Collider>(entity).isPointInsideWorld(
+            sectorCoords.sectorPos,
+            tr,
+            std::cos(tr.rot),
+            std::sin(tr.rot),
+            &modManager->getColliderLib());
+    }
+    auto mapIcon = reg.try_get<ecs::MapIcon>(entity);
+    if (!mapIcon)
+    {
+        return false;
+    }
+    auto* mapIconItem = modManager->getMapIconLib().getItem(
+        gobj::MapIconHandle(mapIcon->mapIconHandle));
+    if (!mapIconItem)
+    {
+        return false;
+    }
+    const float boundSize = std::max(mapIconItem->size.x, mapIconItem->size.y)
+                            / renderer.getWorldZoom() * 0.5f;
+    const vec2 bounds{boundSize, boundSize};
+    const con::AABB pointerRect{
+        .lower = sectorCoords.sectorPos - bounds,
+        .upper = sectorCoords.sectorPos + bounds,
+    };
+    return pointerRect.containsPoint(tr.pos);
+}
+
 ecs::EntityId
 Model::clickEntityAtWorldPos(gfx::RenderEngine& renderer,
                              const def::SectorCoords& sectorCoords)
@@ -1783,63 +1834,132 @@ Model::clickEntityAtWorldPos(gfx::RenderEngine& renderer,
                                       ecs::Collider,
                                       ecs::tag::Selectable>())
     {
-        auto& trHist = reg.get<TransformHist>(entity);
-        auto& eid = reg.get<ecs::EntityId>(entity);
-        auto& coll = reg.get<ecs::Collider>(entity);
-
         ClientTransform clitr;
-        if (!trHist.interpolate(rendertime, clitr, {.world = &world}))
+        if (hitTestEntity(renderer, entity, sectorCoords, clitr))
         {
-            continue;
-        }
-        if (clitr.sectorId != world.sectorCoordsToId(sectorCoords.pos))
-        {
-            continue;
-        }
-        ecs::Transform& tr = clitr.tr;
-        if (shouldDrawRealtime(renderer))
-        {
-            if (coll.isPointInsideWorld(sectorCoords.sectorPos,
-                                        tr,
-                                        std::cos(tr.rot),
-                                        std::sin(tr.rot),
-                                        &modManager->getColliderLib()))
-            {
-                clickedEntity = eid;
-                selectedEntities.push_back(eid);
-                return clickedEntity;
-            }
-        }
-        else
-        {
-            auto mapIcon = reg.try_get<ecs::MapIcon>(entity);
-            if (!mapIcon)
-            {
-                continue;
-            }
-            auto* mapIconItem = modManager->getMapIconLib().getItem(
-                gobj::MapIconHandle(mapIcon->mapIconHandle));
-            if (!mapIconItem)
-            {
-                continue;
-            }
-            const float boundSize =
-                std::max(mapIconItem->size.x, mapIconItem->size.y)
-                / renderer.getWorldZoom() * 0.5f;
-            const vec2 bounds{boundSize, boundSize};
-            const con::AABB pointerRect{
-                .lower = sectorCoords.sectorPos - bounds,
-                .upper = sectorCoords.sectorPos + bounds,
-            };
-            if (pointerRect.containsPoint(tr.pos))
-            {
-                clickedEntity = eid;
-                selectedEntities.push_back(eid);
-                return clickedEntity;
-            }
+            clickedEntity = reg.get<ecs::EntityId>(entity);
+            selectedEntities.push_back(clickedEntity);
+            return clickedEntity;
         }
     }
     return ecs::EntityId::Invalid();
+}
+
+std::optional<InteractTarget>
+Model::pickInteractTarget(gfx::RenderEngine& renderer,
+                          const def::SectorCoords& sectorCoords)
+{
+    std::optional<InteractTarget> target;
+
+    // Items are only visible in realtime view and are drawn on top of entities.
+    // They are the only pool objects with a collision shape.
+    auto* sector = world.getSector(world.sectorCoordsToId(sectorCoords.pos));
+    if (sector && shouldDrawRealtime(renderer))
+    {
+        sector->items.visit(
+            [this, &target, &sectorCoords](const GenericHandle32& handle,
+                                           const opool::ItemClient& item)
+            {
+                opool::vec2Mixer posMix;
+                if (!item.pos.interpolate(rendertime, posMix, {}))
+                {
+                    return true;
+                }
+                const con::AABB aabb{
+                    .lower = posMix.pos - opool::Item::HalfSize,
+                    .upper = posMix.pos + opool::Item::HalfSize,
+                };
+                if (!aabb.containsPoint(sectorCoords.sectorPos))
+                {
+                    return true;
+                }
+                target = InteractTarget{
+                    .type = InteractTarget::Type::Item,
+                    .coords = {.pos = sectorCoords.pos,
+                               .sectorPos = posMix.pos},
+                    .poolHandle = handle,
+                    .item = item.item,
+                };
+                return false;
+            });
+        if (target)
+        {
+            return target;
+        }
+    }
+
+    auto& reg = clientRegistry.getRegistry();
+    for (const auto entity :
+         reg.view<TransformHist, ecs::EntityId, ecs::Collider>())
+    {
+        const auto entityId = reg.get<ecs::EntityId>(entity);
+        ClientTransform clitr;
+        if (!isSelected(entityId)
+            && hitTestEntity(renderer, entity, sectorCoords, clitr))
+        {
+            target = InteractTarget{
+                .type = InteractTarget::Type::Entity,
+                .coords = {.pos = sectorCoords.pos, .sectorPos = clitr.tr.pos},
+                .entityId = entityId,
+            };
+            break;
+        }
+    }
+    return target;
+}
+
+vector<ui::InteractEntry>
+Model::buildInteractMenu(const InteractTarget& target)
+{
+    vector<ui::InteractEntry> entries;
+    const bool hasSelection = !selectedEntities.empty();
+
+    if (hasSelection)
+    {
+        entries.push_back({.label = "[interact.moveto]",
+                           .action = [this, coords = target.coords]() mutable
+                           { selectedEntitiesMoveCmd(coords, false); }});
+        entries.push_back({.label = "[interact.moveto.queue]",
+                           .action = [this, coords = target.coords]() mutable
+                           { selectedEntitiesMoveCmd(coords, true); }});
+    }
+
+    switch (target.type)
+    {
+        case InteractTarget::Type::Entity:
+        {
+            auto& reg = clientRegistry.getRegistry();
+            const auto entity =
+                clientRegistry.getEntity(target.entityId, false);
+            if (!reg.valid(entity)
+                || !reg.all_of<ecs::tag::Selectable>(entity))
+            {
+                break;
+            }
+            entries.push_back({.label = "[interact.select]",
+                               .action = [this, id = target.entityId]()
+                               {
+                                   selectedEntities = {id};
+                                   clickedEntity = id;
+                               }});
+            if (hasSelection)
+            {
+                entries.push_back({.label = "[interact.select.add]",
+                                   .action = [this, id = target.entityId]()
+                                   {
+                                       if (!isSelected(id))
+                                       {
+                                           selectedEntities.push_back(id);
+                                       }
+                                   }});
+            }
+            break;
+        }
+        case InteractTarget::Type::Item:
+            // todo: item commands (e.g. collect), needs a server command
+            break;
+    }
+    return entries;
 }
 
 void Model::selectEntitiesInsideRect(const def::SectorCoords& start,

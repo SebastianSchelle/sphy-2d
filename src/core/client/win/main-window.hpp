@@ -22,6 +22,7 @@
 #include <modding-tools.hpp>
 #include <model.hpp>
 #include <mutex>
+#include <optional>
 #include <render/render-engine.hpp>
 #include <render/texture.hpp>
 #include <ui/rmlui-renderinterface.hpp>
@@ -61,6 +62,7 @@ struct MouseState
     bool hold[3] = {false, false, false};
     bool dragFinished[3] = {false, false, false};
     bool dragActive[3] = {false, false, false};
+    bool pressedOverUi[3] = {false, false, false};  // last press began on ui
     def::SectorCoords mouseCoordsPressed[3];
     def::SectorCoords mouseCoordsReleased[3];
     def::SectorCoords mouseCoords;
@@ -258,6 +260,8 @@ class MainWindow
     GLFWwindow* window;
     WindowInfo wInfo;
     MouseState mouseState;
+    // Object under the pointer when the right button was pressed (map mode)
+    std::optional<sphyc::InteractTarget> interactTarget;
     gfx::RenderEngine renderEngine;
     gfx::RmlUiRenderInterface rmlUiRenderInterface;
     ui::RmlUiSystemInterface rmlUiSystemInterface;

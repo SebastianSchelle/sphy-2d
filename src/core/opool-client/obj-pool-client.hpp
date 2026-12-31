@@ -21,6 +21,10 @@ template <class T> class OpoolClient
     void deleteInactive();
     void updateObject(const GenericHandle32& handle, const T::Params& p);
     void foreach (std::function<bool(T& proj)> clb);
+    /** Visits active objects without changing them. Return false to stop. */
+    void visit(
+        std::function<bool(const GenericHandle32& handle, const T& item)> clb)
+        const;
     void clear()
     {
         objects.clear();
@@ -70,6 +74,20 @@ void OpoolClient<T>::foreach (std::function<bool(T& proj)> clb)
             {
                 item.second.active = false;
             }
+        }
+    }
+}
+
+template <class T>
+void OpoolClient<T>::visit(
+    std::function<bool(const GenericHandle32& handle, const T& item)> clb) const
+{
+    for (const auto& [idx, wrapper] : objects)
+    {
+        if (wrapper.active
+            && !clb({.idx = idx, .gen = wrapper.generation}, wrapper.item))
+        {
+            return;
         }
     }
 }

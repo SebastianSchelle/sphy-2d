@@ -362,6 +362,7 @@ void MainWindow::winLoop()
         {
             if (mouseState.buttonPressed[i])
             {
+                mouseState.pressedOverUi[i] = mouseOverUi;
                 userInterface.processMouseButtonDown(i, 0);
             }
             if (mouseState.buttonReleased[i])
@@ -416,13 +417,6 @@ void MainWindow::winLoop()
                     mouseState.mouseCoords.sectorPos.y);
                 testSkelly.update(dt);
                 testSkelly.render(spineIntegration);
-
-
-                if (mouseState.singleClick[1])
-                {
-                    // popup context menu
-                    userInterface.interactShow(mouseState.mousePos);
-                }
                 break;
             case ClientGameState::Authenticated:
                 break;
@@ -541,50 +535,67 @@ void MainWindow::renderModdingTools(bool mouseOverUi)
 
 void MainWindow::processMouseMap(float zoom)
 {
-    if (mouseState.dragActive[0])
+    // Mouse gestures which started on the ui (e.g. a click on a context menu
+    // entry) must not reach the map.
+    if (!mouseState.pressedOverUi[0])
     {
-        drawWorldRectangle(mouseState.mouseCoordsPressed[0],
-                           mouseState.mouseCoords,
-                           dragBoxColor,
-                           dragBoxThickness / zoom,
-                           0.0f);
-    }
-    if (mouseState.dragFinished[0])
-    {
-        model.selectEntitiesInsideRect(mouseState.mouseCoordsPressed[0],
-                                       mouseState.mouseCoordsReleased[0]);
-    }
-    else if (mouseState.singleClick[0])
-    {
-        model.clickEntityAtWorldPos(renderEngine, mouseState.mouseCoords);
-    }
-
-    if (mouseState.buttonPressed[0])
-    {
-        userInterface.interactHide();
-    }
-
-
-    const bool ctrlPressed =
-        glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS
-        || glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
-
-    const bool shiftPressed =
-        glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS
-        || glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS;
-
-    if (mouseState.buttons[1])
-    {
-        if (model.getSelectedEntities().size() > 0 && ctrlPressed)
+        if (mouseState.buttonPressed[0])
         {
-            model.selectedEntitiesMoveCmd(mouseState.mouseCoords, shiftPressed);
+            userInterface.interactHide();
+        }
+        if (mouseState.dragActive[0])
+        {
+            drawWorldRectangle(mouseState.mouseCoordsPressed[0],
+                               mouseState.mouseCoords,
+                               dragBoxColor,
+                               dragBoxThickness / zoom,
+                               0.0f);
+        }
+        if (mouseState.dragFinished[0])
+        {
+            model.selectEntitiesInsideRect(mouseState.mouseCoordsPressed[0],
+                                           mouseState.mouseCoordsReleased[0]);
+        }
+        else if (mouseState.singleClick[0])
+        {
+            model.clickEntityAtWorldPos(renderEngine, mouseState.mouseCoords);
         }
     }
 
-    if (mouseState.singleClick[1] && !ctrlPressed && !shiftPressed)
+    if (!mouseState.pressedOverUi[1])
     {
-        // popup context menu
-        userInterface.interactShow(mouseState.mousePos);
+        const bool ctrlPressed =
+            glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS
+            || glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
+        const bool shiftPressed =
+            glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS
+            || glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+
+        if (mouseState.buttonPressed[1])
+        {
+            userInterface.interactHide();
+            // Ctrl forces a move command, even if an object is clicked
+            interactTarget.reset();
+            if (!ctrlPressed)
+            {
+                interactTarget = model.pickInteractTarget(
+                    renderEngine, mouseState.mouseCoords);
+            }
+        }
+
+        if (!interactTarget)
+        {
+            if (mouseState.buttons[1])
+            {
+                model.selectedEntitiesMoveCmd(mouseState.mouseCoords,
+                                              shiftPressed);
+            }
+        }
+        else if (mouseState.singleClick[1] || mouseState.longClick[1])
+        {
+            userInterface.interactShow(
+                mouseState.mousePos, model.buildInteractMenu(*interactTarget));
+        }
     }
 }
 
