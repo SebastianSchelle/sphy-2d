@@ -16,36 +16,39 @@ Server::Server(sphy::CmdLinOptionsServer& options)
     uint8_t logLevel =
         static_cast<uint8_t>(std::get<float>(config.get({"loglevel"})));
     debug::createLogger("logs/logServer.txt", logLevel);
-    // NOTE: Do not call startServer() here.
-    // The base constructor runs before derived classes are fully constructed,
-    // so virtual dispatch (e.g. registerSystems override) would call the base
-    // version instead of the derived override.
 }
 
 Server::~Server()
 {
-    shutdownNetworking();
-    if (ioThread.joinable())
-    {
-        ioContext.stop();
-        ioThread.join();
-    }
+    stopNetworking();
 }
 
-void Server::shutdownNetworking()
+void Server::stopNetworking()
 {
-    sendTimer.cancel();
-    if (udpServer)
+    if (!ioThread.joinable())
     {
-        udpServer->close();
+        return;
     }
-    if (tcpServer)
-    {
-        tcpServer->close();
-    }
+    // Sockets and timer are not thread safe, close them on the io thread
+    boost::asio::post(ioContext,
+                      [this]()
+                      {
+                          signals.cancel();
+                          sendTimer.cancel();
+                          if (udpServer)
+                          {
+                              udpServer->close();
+                          }
+                          if (tcpServer)
+                          {
+                              tcpServer->close();
+                          }
+                          ioContext.stop();
+                      });
+    ioThread.join();
 }
 
-void Server::startUdpTcp()
+void Server::startNetworking()
 {
     uint portTcp = CFG_UINT(config, 29200.0f, "connection", "serv-port-tcp");
     uint portUdp = CFG_UINT(config, 29201.0f, "connection", "serv-port-udp");
@@ -57,9 +60,7 @@ void Server::startUdpTcp()
             if (ec)
                 return;
             LG_I("Signal received ({}), shutting down...", sig);
-            engine.stop();  // save game and join engine thread
-            shutdownNetworking();
-            ioContext.stop();
+            engine.stop();
         });
 
     tcpServer = std::make_unique<net::TcpServer>(
@@ -87,29 +88,11 @@ void Server::startUdpTcp()
     ioThread = std::thread([this]() { ioContext.run(); });
 }
 
-void Server::startServer()
+void Server::run()
 {
-    startUdpTcp();
-    startEngine();
-
-    // Wait until engine has stopped (e.g. signal handler called engine.stop())
-    /*while (!engine.stopped())
-    {
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }*/
-
-    shutdownNetworking();
-    ioContext.stop();
-    if (ioThread.joinable())
-    {
-        ioThread.join();
-    }
-    spdlog::shutdown();
-}
-
-void Server::startEngine()
-{
-    engine.start();
+    startNetworking();
+    engine.run();
+    stopNetworking();
 }
 
 void Server::scheduleSend()
@@ -118,28 +101,24 @@ void Server::scheduleSend()
     sendTimer.async_wait(
         [this](boost::system::error_code ec)
         {
-            if (!ec)
+            if (ec)
             {
-                net::CmdQueueData sendRequest;
-                while (engine.sendQueue.try_dequeue(sendRequest))
+                return;  // cancelled by stopNetworking
+            }
+            net::CmdQueueData sendRequest;
+            while (engine.sendQueue.try_dequeue(sendRequest))
+            {
+                if (sendRequest.sendType == net::SendType::UDP)
                 {
-                    if (sendRequest.sendType == net::SendType::UDP)
-                    {
-                        udpServer->sendMessage(sendRequest.udpEndpoint,
-                                               sendRequest.data);
-                    }
-                    else if (sendRequest.sendType == net::SendType::TCP)
-                    {
-                        sendRequest.tcpConnection->sendMessage(
-                            sendRequest.data);
-                    }
+                    udpServer->sendMessage(sendRequest.udpEndpoint,
+                                           sendRequest.data);
                 }
-                scheduleSend();  // schedule next check
+                else if (sendRequest.sendType == net::SendType::TCP)
+                {
+                    sendRequest.tcpConnection->sendMessage(sendRequest.data);
+                }
             }
-            else
-            {
-                LG_E("Send timer aborted");
-            }
+            scheduleSend();  // schedule next check
         });
 }
 

@@ -68,7 +68,7 @@ class TcpServer
               int port,
               TcpReceiveClb tcpReceiveCallback,
               TcpDisconnectCallback disconnectCallback);
-    ~TcpServer();
+    /** Only call on the thread running the io_context */
     void close();
 
   private:

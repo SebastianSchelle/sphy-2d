@@ -13,7 +13,11 @@ int main(int argc, char* argv[])
     if (sphy::CmdLinOptionsServer::handleDefaultCmdLineOptions(argc, argv, desc, vm, options)) {
         return 0;
     }
-    sphys::Server server(options);
-    server.startServer();
+    {
+        sphys::Server server(options);
+        server.run();
+    }
+    // Everything above may still log while it is destroyed
+    spdlog::shutdown();
     return 0;
 }

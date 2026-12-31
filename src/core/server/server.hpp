@@ -21,12 +21,12 @@ class Server
   public:
     Server(sphy::CmdLinOptionsServer& options);
     ~Server();
-    void startUdpTcp();
-    void startServer();
-    void startEngine();
+    /** Blocks until the engine was stopped and all connections are closed */
+    void run();
 
   private:
-    void shutdownNetworking();
+    void startNetworking();
+    void stopNetworking();
     void scheduleSend();
     void udpReceive(udp::endpoint endpoint, const char* data, size_t length);
     //void tcpReceive(const char* data, size_t length, std::shared_ptr<net::TcpConnection> connection);

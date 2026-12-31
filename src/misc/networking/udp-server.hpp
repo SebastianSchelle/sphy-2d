@@ -15,7 +15,7 @@ class UdpServer
     UdpServer(boost::asio::io_context& io_context,
               int port,
               ReceiveCallback receiveCallback);
-    ~UdpServer();
+    /** Only call on the thread running the io_context */
     void close();
     void sendMessage(udp::endpoint endpoint, const std::vector<uint8_t>& data);
 

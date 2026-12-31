@@ -87,14 +87,12 @@ class Engine
     Engine(const sphy::CmdLinOptionsServer& options,
            cfg::ConfigManager& config);
     ~Engine();
-    void start();
-    void stop();  // request shutdown, save game, join engine thread
+    /** Runs the engine in the calling thread until stop, then saves the game */
+    void run();
+    /** Requests run to return, may be called from any thread */
+    void stop();
     def::ClientInfoHandle registerClient(const def::ClientInfo& clientInfo);
     void saveGame();
-    bool stopped() const
-    {
-        return stopRequested;
-    }
     ecs::EntityId spawnShipHull(world::Sector* sector,
                                 gobj::HullHandle hullHandle);
     ecs::EntityId spawnModule(world::Sector* sector,
@@ -193,7 +191,6 @@ class Engine
 
     const sphy::CmdLinOptionsServer& options;
     std::atomic<bool> stopRequested{false};
-    std::thread engineThread;
     con::ItemLib<def::ClientInfo> clientLib;
     std::vector<def::ClientInfoHandle> connectedClientHandles;
     std::vector<def::ClientInfoHandle> activeClientHandles;

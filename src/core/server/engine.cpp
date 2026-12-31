@@ -107,16 +107,10 @@ Engine::Engine(const sphy::CmdLinOptionsServer& options,
 
 Engine::~Engine()
 {
-    stopRequested = true;
     delete ptrHandle;
-    ptrHandle = nullptr;
-    /*if (engineThread.joinable())
-    {
-        engineThread.join();
-    }*/
 }
 
-void Engine::start()
+void Engine::run()
 {
     componentFactory.registerAllComponents();
 
@@ -147,10 +141,6 @@ void Engine::start()
 void Engine::stop()
 {
     stopRequested = true;
-    /*if (engineThread.joinable())
-    {
-        engineThread.join();
-    }*/
 }
 
 void Engine::engineLoop()
@@ -885,7 +875,7 @@ void Engine::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
             break;
         }
         case prot::cmd::SHUTDOWN:
-            stopRequested = true;
+            stop();
             break;
         default:
             break;

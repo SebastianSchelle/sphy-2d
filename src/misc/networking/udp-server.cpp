@@ -11,26 +11,15 @@ UdpServer::UdpServer(boost::asio::io_context& io_context, int port, ReceiveCallb
     startReceive();
 }
 
-UdpServer::~UdpServer()
-{
-    close();
-}
-
 void UdpServer::close()
 {
+    if (!running.exchange(false))
+    {
+        return;
+    }
     LG_I("Closing UDP server");
-    boost::asio::dispatch(
-        socket_.get_executor(),
-        [this]()
-        {
-            if (!running.exchange(false))
-            {
-                return;
-            }
-            boost::system::error_code ec;
-            (void)socket_.cancel(ec);
-            (void)socket_.close(ec);
-        });
+    boost::system::error_code ec;
+    (void)socket_.close(ec);
 }
 
 void UdpServer::startReceive()

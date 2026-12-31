@@ -169,33 +169,19 @@ TcpServer::TcpServer(boost::asio::io_context& io_context,
     StartAccept();
 }
 
-TcpServer::~TcpServer()
-{
-    close();
-}
-
 void TcpServer::close()
 {
+    if (!running.exchange(false))
+    {
+        return;
+    }
     LG_I("Closing TCP server");
-    boost::asio::dispatch(
-        io_context_,
-        [this]()
-        {
-            if (!running.exchange(false))
-            {
-                return;
-            }
-            boost::system::error_code ec;
-            (void)acceptor_.cancel(ec);
-            (void)acceptor_.close(ec);
-            for (auto& conn : connections)
-            {
-                if (conn)
-                {
-                    conn->close();
-                }
-            }
-        });
+    boost::system::error_code ec;
+    (void)acceptor_.close(ec);
+    for (auto& conn : connections)
+    {
+        conn->close();
+    }
 }
 
 void TcpServer::StartAccept()
