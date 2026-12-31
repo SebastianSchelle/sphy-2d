@@ -1,4 +1,5 @@
 #include "aabb-tree.hpp"
+#include "audio-engine.hpp"
 #include "client-pool-obj.hpp"
 #include "comp-phy.hpp"
 #include "config-manager.hpp"
@@ -62,6 +63,22 @@ Model::Model(ui::UserInterface* userInterface,
         CFG_UINT(config, 100.0f, "net", "dump-int", "fast-cli-serv");
     realtimeDelay = 1000U * CFG_UINT(config, 100.0f, "net", "realtime-delay");
     mapDelay = 1000U * CFG_UINT(config, 2000.0f, "net", "map-delay");
+
+    auto& cs = collisionSound;
+    cs.ship.name =
+        CFG_STRING(config, "collision-1", "audio", "collision", "ship", "name");
+    cs.ship.volume = CFG_FLOAT(
+        config, cs.ship.volume, "audio", "collision", "ship", "volume");
+    cs.asteroid.name = CFG_STRING(
+        config, "collision-2", "audio", "collision", "asteroid", "name");
+    cs.asteroid.volume = CFG_FLOAT(
+        config, cs.asteroid.volume, "audio", "collision", "asteroid", "volume");
+    cs.minEnergy = std::max(
+        1e-3f,
+        CFG_FLOAT(config, cs.minEnergy, "audio", "collision", "min-energy"));
+    cs.maxEnergy = std::max(
+        2.0f * cs.minEnergy,
+        CFG_FLOAT(config, cs.maxEnergy, "audio", "collision", "max-energy"));
 
     registerConnectSequence();
 
@@ -217,8 +234,11 @@ void Model::handleGameEvents(bitsery::Deserializer<InputAdapter>& cmddes,
 
 void Model::processEvent(const event::Event& ev)
 {
-    // todo: effects, for now the events are only logged
+    // todo: effects, hits are only logged for now
     const long delayMs = (rendertime - ev.time) / 1000;
+    // Many old events are processed at once if the render time jumps, e.g.
+    // when leaving the map
+    const bool playSounds = delayMs < 250;
     std::visit(
         [&](const auto& d)
         {
@@ -237,6 +257,12 @@ void Model::processEvent(const event::Event& ev)
                     d.vel.y,
                     ev.time,
                     delayMs);
+                const auto* proj = modManager->getProjectileLib().getItem(
+                    gobj::ProjectileHandle(d.proj));
+                if (proj && playSounds)
+                {
+                    playSfx(proj->sfxImpact, ev.sectorId, d.pos);
+                }
             }
             else if constexpr (std::is_same_v<T, event::BeamHitStart>)
             {
@@ -265,12 +291,165 @@ void Model::processEvent(const event::Event& ev)
                     ev.time,
                     delayMs);
             }
+            else if constexpr (std::is_same_v<T, event::Collision>)
+            {
+                if (playSounds)
+                {
+                    playCollisionSfx(d, ev.sectorId);
+                }
+            }
+            else if constexpr (std::is_same_v<T, event::TurretFire>)
+            {
+                const auto* turret = getTurretData(d.turret);
+                if (turret && playSounds)
+                {
+                    playSfx(turret->sfxFire, ev.sectorId, d.pos);
+                }
+            }
+            else if constexpr (std::is_same_v<T, event::BeamStart>)
+            {
+                const auto* turret = getTurretData(d.turret);
+                if (turret && playSounds)
+                {
+                    playSfx(turret->sfxOn, ev.sectorId, d.pos);
+                }
+            }
+            else if constexpr (std::is_same_v<T, event::BeamStop>)
+            {
+                const auto* turret = getTurretData(d.turret);
+                if (turret && playSounds)
+                {
+                    playSfx(turret->sfxOff, ev.sectorId, d.pos);
+                }
+            }
         },
         ev.data);
 }
 
+const gobj::mdata::Turret* Model::getTurretData(GenericHandle module) const
+{
+    const auto* item =
+        modManager->getModuleLib().getItem(gobj::ModuleHandle(module));
+    return item ? std::get_if<gobj::mdata::Turret>(&item->data) : nullptr;
+}
+
+audio::VoiceId Model::playSfx(const gobj::SfxRef& sfx,
+                              uint32_t sectorId,
+                              const vec2& pos)
+{
+    return ptrHandle->audio->playSfx(sfx, toAudioPos(sectorId, pos));
+}
+
+glm::dvec2 Model::toAudioPos(uint32_t sectorId, const vec2& pos) const
+{
+    const auto sector = world.idToSectorCoords(sectorId);
+    const double size = world.getWorldShape().sectorSize;
+    return {sector.x * size + pos.x, sector.y * size + pos.y};
+}
+
+void Model::playCollisionSfx(const event::Collision& coll, uint32_t sectorId)
+{
+    // Energies differ by several magnitudes, loudness is perceived
+    // logarithmic
+    const auto& c = collisionSound;
+    if (coll.energy <= c.minEnergy)
+    {
+        return;
+    }
+    const float loudness =
+        std::min(1.0f,
+                 std::log(coll.energy / c.minEnergy)
+                     / std::log(c.maxEnergy / c.minEnergy));
+    const bool isAsteroid = coll.type1 == ecs::CollisionLayer::Asteroid
+                            || coll.type2 == ecs::CollisionLayer::Asteroid;
+    const auto& sound = isAsteroid ? c.asteroid : c.ship;
+    playSfx({.sfx = modManager->getSfxLib().getHandle(sound.name),
+             .volume = sound.volume * loudness},
+            sectorId,
+            coll.pos);
+}
+
+void Model::stopSfx()
+{
+    beamSounds.clear();
+    ptrHandle->audio->stopBus(audio::Bus::Sfx);
+}
+
+void Model::updateBeamSounds()
+{
+    // Follows the received beams instead of the events. So beams which were
+    // already active when they came into hearing distance are audible, too,
+    // and a sound can not be left over. The server also sends beams outside of
+    // the visible area (engine.events.radius.turret-fire).
+    const double size = world.getWorldShape().sectorSize;
+    const glm::dvec2 cam =
+        glm::dvec2(renderer->getSectorOffsetX(), renderer->getSectorOffsetY())
+            * size
+        + glm::dvec2(renderer->getWorldCameraPosition());
+    for (uint32_t i = 0; i < world.getSectorCount(); ++i)
+    {
+        world.getSector(i)->beams.visit(
+            [&](const GenericHandle32& handle, const opool::BeamClient& beam)
+            {
+                const auto* lib = modManager->getBeamLib().getItem(beam.beam);
+                opool::LineMixer line;
+                if (!lib || !lib->sfxLoop.sfx.isValid()
+                    || !beam.line.interpolate(rendertime, line, {}))
+                {
+                    return true;
+                }
+                // The whole beam makes the sound, use the closest point
+                const glm::dvec2 p1 = toAudioPos(i, line.pos1);
+                const glm::dvec2 d = glm::dvec2(line.pos2 - line.pos1);
+                const double len2 = std::max(glm::dot(d, d), 1e-6);
+                const glm::dvec2 pos =
+                    p1 + d * std::clamp(glm::dot(cam - p1, d) / len2, 0.0, 1.0);
+                if (!ptrHandle->audio->isAudible(pos))
+                {
+                    return true;
+                }
+
+                auto& sound = beamSounds[{i, handle.idx, handle.gen}];
+                sound.lastSeen = frametime;
+                if (sound.voice == 0)
+                {
+                    sound.voice =
+                        ptrHandle->audio->playSfxLoop(lib->sfxLoop, pos);
+                }
+                else
+                {
+                    ptrHandle->audio->setPosition(sound.voice, pos);
+                }
+                return true;
+            });
+    }
+    // Late packets may hide a beam for some frames, so wait a bit
+    std::erase_if(beamSounds,
+                  [this](const auto& s)
+                  {
+                      if (frametime - s.second.lastSeen < 100000)
+                      {
+                          return false;
+                      }
+                      ptrHandle->audio->stop(s.second.voice);
+                      return true;
+                  });
+}
+
+void Model::updateAudioCamera()
+{
+    const double size = world.getWorldShape().sectorSize;
+    const vec2 cam = renderer->getWorldCameraPosition();
+    smath::Rect view;
+    renderer->getViewportRect(view);
+    ptrHandle->audio->setCamera({renderer->getSectorOffsetX() * size + cam.x,
+                                 renderer->getSectorOffsetY() * size + cam.y},
+                                0.5f * std::fabs(view.z - view.x));
+}
+
 void Model::deleteOutdatedPoolObjects()
 {
+
     // Tolerance for changes of the render time
     const long time = rendertime - TIM_1S;
     for (uint32_t i = 0; i < world.getSectorCount(); ++i)
@@ -284,11 +463,13 @@ void Model::deleteOutdatedPoolObjects()
 
 void Model::modelLoopGame(float dt)
 {
+    updateAudioCamera();
     if (timeSyncData.synced)
     {
         eventQueue.popUntil(rendertime,
                             [this](const event::Event& ev)
                             { processEvent(ev); });
+        updateBeamSounds();
         DO_PERIODIC_U_EXTNOW(lastPoolCleanup,
                              TIM_1S,
                              frametime,
@@ -1003,6 +1184,7 @@ void Model::reset()
     timeSyncData.waiting = false;
     timeSyncData.cnt = 0;
     eventQueue.clear();
+    stopSfx();
     for (uint32_t i = 0; i < world.getSectorCount(); ++i)
     {
         auto* sector = world.getSector(i);
@@ -1872,12 +2054,14 @@ void Model::gotoModdingTools()
     renderer->gotoModdingTools();
     userInterface->setupViewModeUi(gfx::GameViewMode::ModdingTools);
     gameState = ClientGameState::ModdingTools;
+    stopSfx();
 }
 
 void Model::gotoAtlasDebug()
 {
     userInterface->setupViewModeUi(gfx::GameViewMode::AtlasDebug);
     gameState = ClientGameState::AtlasDebug;
+    stopSfx();
 }
 
 void Model::reqAllComponents(ecs::EntityId entityId)

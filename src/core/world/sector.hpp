@@ -216,6 +216,9 @@ class Sector
     std::vector<std::pair<entt::entity, entt::entity>> broadphaseCollisions;
     std::vector<entt::entity> broadphaseQueryEntities;
     vector<ecs::ContactInfo> contactInfos;
+    // Server time [us] when two entities were last in contact, see
+    // resolveContacts
+    unordered_map<uint64_t, long> lastContacts;
 #ifdef CLIENT
     opool::OpoolClient<opool::ProjClient> projectiles;
     opool::OpoolClient<opool::BeamClient> beams;

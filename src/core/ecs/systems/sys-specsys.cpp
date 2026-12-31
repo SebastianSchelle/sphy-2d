@@ -90,11 +90,30 @@ static inline void pushLocalEvent(PtrHandle* ptrHandle,
                                   float radius,
                                   const event::Data& data)
 {
-    ptrHandle->events->push(
-        {.event = {.time = ptrHandle->simTime,
-                   .sectorId = sector->getId(),
-                   .data = data},
-         .area = sphys::EventArea{.pos = pos, .radius = radius}});
+    ptrHandle->events->pushLocal(ptrHandle, sector->getId(), pos, radius, data);
+}
+
+static inline void pushBeamStop(PtrHandle* ptrHandle,
+                                world::Sector* sector,
+                                const opool::Beam& beam,
+                                opool::BeamHandle handle)
+{
+    if (!gobj::ModuleHandle(beam.turret).isValid())
+    {
+        return;
+    }
+    const float rot = beam.origin.rot;
+    pushLocalEvent(
+        ptrHandle,
+        sector,
+        beam.origin.pos,
+        ptrHandle->events->config.turretFireRadius,
+        event::BeamStop{
+            .handle = handle.toGenericHandle(),
+            .turret = beam.turret,
+            .pos = beam.origin.pos,
+            .dir = smath::rotateVec2(vec2(0.0f, 1.0f), sinf(rot), cosf(rot)),
+            .startTime = beam.startTime});
 }
 
 /** Creates events if the hit entity changes. Invalid: nothing is hit */
@@ -254,6 +273,7 @@ void sysBeamPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                        beam.point2,
                        EntityId::Invalid(),
                        {});
+            pushBeamStop(ptrHandle, sector, beam, handle);
         });
 
     sector->beamPool.foreach (
@@ -296,6 +316,7 @@ void sysBeamPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                            lastHitPos,
                            EntityId::Invalid(),
                            {});
+                pushBeamStop(ptrHandle, sector, beam, handle);
                 return con::FreeVecForeachRet::DESTROY;
             }
 

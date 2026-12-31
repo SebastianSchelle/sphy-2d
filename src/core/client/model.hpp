@@ -2,6 +2,7 @@
 #define MODEL_HPP
 
 #include "comp-ident.hpp"
+#include "mixer.hpp"
 #include "glm/common.hpp"
 #include "ptr-handle.hpp"
 #include "render-engine.hpp"
@@ -19,8 +20,10 @@
 #include <exchange-sequence.hpp>
 #include <net-shared.hpp>
 #include <obj-pool-client.hpp>
+#include <map>
 #include <optional>
 #include <std-inc.hpp>
+#include <tuple>
 #include <world.hpp>
 
 namespace ecs
@@ -273,6 +276,20 @@ class Model
     void handleGameEvents(bitsery::Deserializer<InputAdapter>& cmddes,
                           size_t dataEndPos);
     void processEvent(const event::Event& ev);
+    /** Plays a sound at a position in the sector. Returns the voice */
+    audio::VoiceId
+    playSfx(const gobj::SfxRef& sfx, uint32_t sectorId, const vec2& pos);
+    /** The sound depends on the objects, the loudness on the energy */
+    void playCollisionSfx(const event::Collision& coll, uint32_t sectorId);
+    /** Nullptr if the module is no turret */
+    const gobj::mdata::Turret* getTurretData(GenericHandle module) const;
+    /** World position used by the audio engine */
+    glm::dvec2 toAudioPos(uint32_t sectorId, const vec2& pos) const;
+    void updateAudioCamera();
+    /** Starts, moves and stops the constant sound of all beams */
+    void updateBeamSounds();
+    /** Has to be called when the game world is not updated anymore */
+    void stopSfx();
     void deleteOutdatedPoolObjects();
     void handleUpdGeneral(bitsery::Deserializer<InputAdapter>& cmddes,
                           size_t dataEndPos);
@@ -375,6 +392,23 @@ class Model
     dbgdraw::Overlays overlays = dbgdraw::NoOverlays;
     DebugOverlay debugOverlay;
     EventQueue eventQueue;
+    struct
+    {
+        struct
+        {
+            string name;
+            float volume = 0.8f;
+        } ship, asteroid;  // asteroid: at least one of both is an asteroid
+        float minEnergy = 1e5f;  // silent
+        float maxEnergy = 3e8f;  // full volume
+    } collisionSound;
+    // Constant sound of audible beams, key: sector and beam handle
+    struct BeamSound
+    {
+        audio::VoiceId voice = 0;
+        long lastSeen = 0;
+    };
+    std::map<std::tuple<uint32_t, uint32_t, uint32_t>, BeamSound> beamSounds;
 
     long lastReqAllComponents;
     long lastFastCliServ;

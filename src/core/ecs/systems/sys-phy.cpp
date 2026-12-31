@@ -11,6 +11,7 @@
 #include <comp-storage.hpp>
 #include <comp-struct.hpp>
 #include <engine.hpp>
+#include <event-dispatcher.hpp>
 #include <optional>
 #include <sys-collavoid.hpp>
 #include <sys-phy.hpp>
@@ -27,6 +28,7 @@ const float rotDeadband = 0.03f;
 const float rotVelDeadband = 0.03f;
 
 static solver::Params solverParams;
+static float collisionEventMinSpeed = 1.0f;
 
 void initCollisions(const cfg::ConfigManager& config)
 {
@@ -37,6 +39,8 @@ void initCollisions(const cfg::ConfigManager& config)
         .maxRotVel = CFG_FLOAT(
             config, defaults.maxRotVel, CFG_PATH_COLLISION, "max-rot-vel"),
     };
+    collisionEventMinSpeed =
+        CFG_FLOAT(config, 1.0f, CFG_PATH_COLLISION, "event-min-speed");
 }
 
 void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
@@ -729,7 +733,67 @@ moveBody(world::Sector* sector, entt::entity entity, const vec2& move)
     sector->addBroadphaseQueryNextTick(entity);
 }
 
-static void resolveContacts(world::Sector* sector)
+/** Creates events for new contacts, but not while objects keep touching */
+static void
+pushCollisionEvents(world::Sector* sector,
+                    const vector<solver::Constraint>& constraints,
+                    PtrHandle* ptrHandle)
+{
+    // Bouncing edges are still the same collision
+    constexpr long kSeparatedTime = 250000;
+    const long now = ptrHandle->simTime;
+    auto* reg = sector->getRegistry()->getRegistry();
+    auto& lastContacts = sector->lastContacts;
+    for (size_t i = 0; i < constraints.size(); ++i)
+    {
+        const auto& info = sector->contactInfos[i];
+        const auto [a, b] = std::minmax(entt::to_integral(info.ent1),
+                                        entt::to_integral(info.ent2));
+        const auto [it, isNew] =
+            lastContacts.try_emplace(((uint64_t)a << 32) | b, now);
+        const bool touching = !isNew && now - it->second < kSeparatedTime;
+        const float speed = constraints[i].getImpactSpeed();
+        if (!touching && speed < collisionEventMinSpeed)
+        {
+            // A soft touch must not hide a following collision
+            lastContacts.erase(it);
+            continue;
+        }
+        it->second = now;
+        const auto& contact = info.contact.contact;
+        if (touching || contact.count == 0)
+        {
+            continue;
+        }
+        const vec2 pos =
+            contact.count == 1
+                ? contact.points[0]
+                : 0.5f * (contact.points[0] + contact.points[1]);
+        const auto* id1 = reg->try_get<EntityId>(info.ent1);
+        const auto* id2 = reg->try_get<EntityId>(info.ent2);
+        ptrHandle->events->pushLocal(
+            ptrHandle,
+            sector->getId(),
+            pos,
+            ptrHandle->events->config.collisionRadius,
+            event::Collision{
+                .ent1 = id1 ? *id1 : EntityId::Invalid(),
+                .ent2 = id2 ? *id2 : EntityId::Invalid(),
+                .type1 = reg->get<Collider>(info.ent1).colliderType,
+                .type2 = reg->get<Collider>(info.ent2).colliderType,
+                .pos = pos,
+                .speed = speed,
+                .energy = constraints[i].getImpactEnergy()});
+    }
+    if (lastContacts.size() > 64)
+    {
+        std::erase_if(lastContacts,
+                      [now](const auto& c)
+                      { return now - c.second >= kSeparatedTime; });
+    }
+}
+
+static void resolveContacts(world::Sector* sector, PtrHandle* ptrHandle)
 {
     auto* reg = sector->getRegistry()->getRegistry();
     thread_local vector<solver::Constraint> constraints;
@@ -743,6 +807,7 @@ static void resolveContacts(world::Sector* sector)
                                  info.restitution,
                                  solverParams);
     }
+    pushCollisionEvents(sector, constraints, ptrHandle);
     solver::solve(constraints);
 
     for (const auto& info : sector->contactInfos)
@@ -830,7 +895,7 @@ void sysCollisionDetectionImpl(world::Sector* sector,
             }
         }
     }
-    resolveContacts(sector);
+    resolveContacts(sector, ptrHandle);
 }
 
 void sysAnchorFixedImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)

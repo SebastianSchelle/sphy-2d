@@ -49,6 +49,10 @@ struct Beam
     // Currently hit entity and the server time [us] of the first contact
     ecs::EntityId hitEntity = ecs::EntityId::Invalid();
     long hitStartTime = 0;
+    // Module library handle of the turret and the server time [us] when the
+    // beam was switched on. Invalid for beams without turret (collectors).
+    GenericHandle turret = {0, 0};
+    long startTime = 0;
 };
 using BeamHandle = typename con::FreeVec<Beam>::Handle;
 

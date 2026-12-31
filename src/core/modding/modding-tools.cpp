@@ -1147,6 +1147,28 @@ float moddingAsteroidVolumeFromCollider(const vector<ColliderVertex>& vertices)
     return (4.0f / 3.0f) * static_cast<float>(M_PI) * r * r * r;
 }
 
+std::map<string, YAML::Node> readSfxYaml(const YAML::Node& node)
+{
+    std::map<string, YAML::Node> sfx;
+    for (const auto& entry : node)
+    {
+        const string key = entry.first.as<string>("");
+        if (key.starts_with("sfx-"))
+        {
+            sfx[key] = entry.second;
+        }
+    }
+    return sfx;
+}
+
+void writeSfxYaml(YAML::Node& node, const std::map<string, YAML::Node>& sfx)
+{
+    for (const auto& [key, value] : sfx)
+    {
+        node[key] = value;
+    }
+}
+
 void writeModuleDataYaml(YAML::Node& dataNode, const ModuleInfo& info)
 {
     switch (info.moduleTypeVal)
@@ -1168,6 +1190,7 @@ void writeModuleDataYaml(YAML::Node& dataNode, const ModuleInfo& info)
             dataNode[kTurretRotSpeedYamlKey] = info.turretRotSpeedVal;
             dataNode[kTurretMinAngleYamlKey] = info.turretMinAngleVal;
             dataNode[kTurretMaxAngleYamlKey] = info.turretMaxAngleVal;
+            writeSfxYaml(dataNode, info.sfx);
             switch (info.turretTypeVal)
             {
                 case def::TurretType::Laser:
@@ -5218,6 +5241,7 @@ bool ModdingTools::loadModuleDataFromPath(const string& path)
                               moduleInfo.turretRotSpeed,
                               2);
             }
+            moduleInfo.sfx = readSfxYaml(dataNode);
             if (dataNode[kTurretMinAngleYamlKey])
             {
                 moduleInfo.turretMinAngleVal =
@@ -5766,6 +5790,7 @@ bool ModdingTools::loadProjectileDataFromPath(const string& path)
             floatToString(
                 projectileInfo.lifetimeVal, projectileInfo.lifetime, 2);
         }
+        projectileInfo.sfx = readSfxYaml(projNode);
         if (projNode["damage-type"])
         {
             projectileInfo.damageType = projNode["damage-type"].as<string>();
@@ -5857,6 +5882,7 @@ bool ModdingTools::saveProjectileDataToPath(const string& path)
     projNode["damage-type"] = projectileInfo.damageType;
     projNode["textures"] = key;
     projNode["collider"] = key;
+    writeSfxYaml(projNode, projectileInfo.sfx);
 
     YAML::Node root;
     root[kYamlTextureBoundsBleedKey] = true;

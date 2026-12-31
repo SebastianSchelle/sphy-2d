@@ -141,6 +141,39 @@ TEST(GameEvent, SerializeMultiple)
                                                     .pos = {5.0f, 6.0f},
                                                     .vel = {7.0f, 8.0f},
                                                     .hitEntity = {9, 10}}});
+    event::writeEvent(ser,
+                      {.time = 6,
+                       .sectorId = 9,
+                       .data = event::TurretFire{.turret = {11, 12},
+                                                 .pos = {1.0f, 2.0f},
+                                                 .dir = {0.0f, 1.0f}}});
+    event::writeEvent(ser,
+                      {.time = 7,
+                       .sectorId = 9,
+                       .data = event::BeamStart{.handle = {80000, 3},
+                                                .turret = {13, 14},
+                                                .pos = {3.0f, 4.0f},
+                                                .dir = {1.0f, 0.0f}}});
+    event::writeEvent(ser,
+                      {.time = 8,
+                       .sectorId = 9,
+                       .data = event::BeamStop{.handle = {80000, 3},
+                                               .turret = {13, 14},
+                                               .pos = {3.0f, 4.0f},
+                                               .dir = {1.0f, 0.0f},
+                                               .startTime = 7}});
+    event::writeEvent(ser,
+                      {.time = 9,
+                       .sectorId = 9,
+                       .data = event::Collision{.ent1 = {1, 2},
+                                                .ent2 = {3, 4},
+                                                .type1 =
+                                                    ecs::CollisionLayer::Ship,
+                                                .type2 = ecs::CollisionLayer::
+                                                    Asteroid,
+                                                .pos = {5.0f, 6.0f},
+                                                .speed = 7.0f,
+                                                .energy = 8.0f}});
     const size_t size = ser.adapter().writtenBytesCount();
     bitsery::Deserializer<InputAdapter> des{InputAdapter{buf.begin(), size}};
     event::Event ev;
@@ -152,5 +185,18 @@ TEST(GameEvent, SerializeMultiple)
     EXPECT_EQ(ev.sectorId, 8u);
     EXPECT_EQ(std::get<event::ProjectileHit>(ev.data).hitEntity,
               ecs::EntityId(9, 10));
+    ASSERT_TRUE(event::readEvent(des, ev));
+    EXPECT_EQ(std::get<event::TurretFire>(ev.data).turret,
+              (GenericHandle{11, 12}));
+    EXPECT_EQ(std::get<event::TurretFire>(ev.data).dir, vec2(0.0f, 1.0f));
+    ASSERT_TRUE(event::readEvent(des, ev));
+    EXPECT_EQ(std::get<event::BeamStart>(ev.data).handle.idx, 80000u);
+    ASSERT_TRUE(event::readEvent(des, ev));
+    EXPECT_EQ(std::get<event::BeamStop>(ev.data).startTime, 7);
+    ASSERT_TRUE(event::readEvent(des, ev));
+    EXPECT_EQ(std::get<event::Collision>(ev.data).ent2, ecs::EntityId(3, 4));
+    EXPECT_EQ(std::get<event::Collision>(ev.data).type2,
+              ecs::CollisionLayer::Asteroid);
+    EXPECT_EQ(std::get<event::Collision>(ev.data).energy, 8.0f);
     EXPECT_EQ(des.adapter().currentReadPos(), size);
 }

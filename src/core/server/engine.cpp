@@ -104,6 +104,10 @@ Engine::Engine(const sphy::CmdLinOptionsServer& options,
             config, 1000.0f, "engine", "events", "radius", "projectile-hit"),
         .beamHitRadius = CFG_FLOAT(
             config, 1000.0f, "engine", "events", "radius", "beam-hit"),
+        .turretFireRadius = CFG_FLOAT(
+            config, 1000.0f, "engine", "events", "radius", "turret-fire"),
+        .collisionRadius = CFG_FLOAT(
+            config, 1000.0f, "engine", "events", "radius", "collision"),
         .realtimeZoomThr = realtimeZoomThr,
     };
 
@@ -1238,6 +1242,39 @@ void Engine::clientUpdRealtimeChangedOpoolObjs(def::ClientInfo* clientInfo,
                 6 + 16,
                 [&aabb](auto& ser, const auto& proj, auto handle)
                 { writeProjectile(aabb, ser, proj, handle); });
+        }
+    }
+
+    // Beams are also audible outside of the visible area and in neighbour
+    // sectors, same distance as for the related events
+    const auto& ws = world.getWorldShape();
+    const float radius =
+        std::max(margin, eventDispatcher.config.turretFireRadius);
+    const int64_t n = (int64_t)std::ceil(radius / ws.sectorSize);
+    const uint32_t firstX = std::max<int64_t>(0, (int64_t)tl.pos.x - n);
+    const uint32_t firstY = std::max<int64_t>(0, (int64_t)tl.pos.y - n);
+    const uint32_t lastX =
+        std::min<int64_t>((int64_t)ws.numSectorX - 1, (int64_t)br.pos.x + n);
+    const uint32_t lastY =
+        std::min<int64_t>((int64_t)ws.numSectorY - 1, (int64_t)br.pos.y + n);
+    const uint32_t tlSector = world.sectorCoordsToId(tl.pos);
+    const uint32_t brSector = world.sectorCoordsToId(br.pos);
+    for (uint32_t secX = firstX; secX <= lastX; ++secX)
+    {
+        for (uint32_t secY = firstY; secY <= lastY; ++secY)
+        {
+            auto sector = world.getSectorByCoords(secX, secY);
+            if (!sector)
+            {
+                continue;
+            }
+            const vec2 p1 = world.translateCoords(
+                tl.sectorPos, tlSector, sector->getId());
+            const vec2 p2 = world.translateCoords(
+                br.sectorPos, brSector, sector->getId());
+            const con::AABB aabb{
+                .lower = glm::min(p1, p2) - vec2(radius, radius),
+                .upper = glm::max(p1, p2) + vec2(radius, radius)};
             sendOpoolChanges<opool::Beam>(
                 clientInfo,
                 sector,

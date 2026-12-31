@@ -1,6 +1,7 @@
 #ifndef LIB_PROJECTILE_HPP
 #define LIB_PROJECTILE_HPP
 
+#include <lib-sfx.hpp>
 #include <item-lib.hpp>
 #include <lib-collider.hpp>
 #include <lib-textures.hpp>
@@ -20,9 +21,12 @@ struct Projectile
     // todo: remove collider and change textures to texture, unnecessary
     // overkill
     TexturesHandle textures = TexturesHandle::Invalid();
+    // Played where the projectile hits something, optional
+    SfxRef sfxImpact;
 
     static Projectile fromYaml(const YAML::Node& node,
-                               const con::ItemLib<gobj::Textures>& texturesLib);
+                               const con::ItemLib<gobj::Textures>& texturesLib,
+                               const con::ItemLib<gobj::Sfx>& sfxLib);
 };
 
 struct Missile
@@ -48,8 +52,11 @@ struct Beam
     float width = 0.5f;
     uint32_t color = 0xffffffff;
     def::DamageType damageType = def::DamageType::Energy;
+    // Repeated as long as the beam exists, optional
+    SfxRef sfxLoop;
 
-    static Beam fromYaml(const YAML::Node& node);
+    static Beam fromYaml(const YAML::Node& node,
+                         const con::ItemLib<gobj::Sfx>& sfxLib);
 };
 
 using ProjectileHandle = typename con::ItemLib<Projectile>::Handle;

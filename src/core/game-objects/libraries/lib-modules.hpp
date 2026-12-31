@@ -9,6 +9,7 @@
 #include <yaml-cpp/yaml.h>
 #include <lib-projectile.hpp>
 #include <lib-item.hpp>
+#include <lib-sfx.hpp>
 
 namespace gobj
 {
@@ -165,11 +166,17 @@ struct Turret
     float minAngle = -M_PIf;
     float maxAngle = M_PIf;
     float range = 1.0f;
+    // Sounds, all optional. Beams use on and off, all others fire. The
+    // constant sound of a beam is defined in Beam.
+    SfxRef sfxFire;
+    SfxRef sfxOn;
+    SfxRef sfxOff;
     static Turret fromYaml(
         const YAML::Node& node,
         con::ItemLib<gobj::Projectile>& projectileLib,
         con::ItemLib<gobj::Missile>& missileLib,
-        con::ItemLib<gobj::Beam>& beamLib);
+        con::ItemLib<gobj::Beam>& beamLib,
+        const con::ItemLib<gobj::Sfx>& sfxLib);
 };
 using Data =
     std::variant<MainThruster, ManeuverThruster, Storage, Hangar, Collector, Turret>;
@@ -192,7 +199,8 @@ struct Module
         const con::ItemLib<gobj::Textures>& texturesLib,
         con::ItemLib<gobj::Projectile>& projectileLib,
          con::ItemLib<gobj::Missile>& missileLib,
-        con::ItemLib<gobj::Beam>& beamLib);
+        con::ItemLib<gobj::Beam>& beamLib,
+        const con::ItemLib<gobj::Sfx>& sfxLib);
 };
 
 using ModuleHandle = typename con::ItemLib<Module>::Handle;

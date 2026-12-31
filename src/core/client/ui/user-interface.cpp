@@ -81,7 +81,7 @@ void UserInterface::setChatCmdHistoryMax(unsigned maxHistoryEntries)
     maxCmdHistoryEntries = maxHistoryEntries;
 }
 
-bool UserInterface::init(glm::ivec2 windowSize)
+bool UserInterface::init(glm::ivec2 windowSize, float displayScale)
 {
     rmlContext = Rml::CreateContext("default",
                                     Rml::Vector2i(windowSize.x, windowSize.y));
@@ -127,8 +127,8 @@ bool UserInterface::init(glm::ivec2 windowSize)
         return false;
     }
 
-    float uiScale = CFG_FLOAT(config, 1.0f, "ui", "scale");
-    rmlContext->SetDensityIndependentPixelRatio(uiScale);
+    uiScale = CFG_FLOAT(config, 1.0f, "ui", "scale");
+    setDimensions(windowSize, displayScale);
 
     dmIf.setupDataModels();
     setupChatDataModel();
@@ -285,8 +285,9 @@ bool UserInterface::processMouseWheel(int delta, int keyMod)
     return mouseWheelInteract;
 }
 
-void UserInterface::setDimensions(glm::ivec2 windowSize)
+void UserInterface::setDimensions(glm::ivec2 windowSize, float displayScale)
 {
+    rmlContext->SetDensityIndependentPixelRatio(uiScale * displayScale);
     rmlContext->SetDimensions(Rml::Vector2i(windowSize.x, windowSize.y));
 }
 

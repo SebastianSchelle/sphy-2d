@@ -4,7 +4,8 @@ namespace gobj
 {
 
 Projectile Projectile::fromYaml(const YAML::Node& node,
-                                const con::ItemLib<gobj::Textures>& texturesLib)
+                                const con::ItemLib<gobj::Textures>& texturesLib,
+                                const con::ItemLib<gobj::Sfx>& sfxLib)
 {
     Projectile projectile;
     TRY_YAML_DICT(projectile.name, node["name"], projectile.name);
@@ -23,6 +24,7 @@ Projectile Projectile::fromYaml(const YAML::Node& node,
     {
         projectile.textures = texturesLib.getHandle(texturesName);
     }
+    projectile.sfxImpact = SfxRef::fromYaml(node, "sfx-impact", sfxLib);
     return projectile;
 }
 
@@ -51,7 +53,8 @@ Missile Missile::fromYaml(const YAML::Node& node,
     return missile;
 }
 
-Beam Beam::fromYaml(const YAML::Node& node)
+Beam Beam::fromYaml(const YAML::Node& node,
+                    const con::ItemLib<gobj::Sfx>& sfxLib)
 {
     Beam beam;
     TRY_YAML_DICT(beam.name, node["name"], beam.name);
@@ -65,6 +68,7 @@ Beam Beam::fromYaml(const YAML::Node& node)
     TRY_YAML_DICT(damageTypeStr, node["damage-type"], damageTypeStr);
     beam.damageType = magic_enum::enum_cast<def::DamageType>(damageTypeStr)
                              .value_or(def::DamageType::Explosive);
+    beam.sfxLoop = SfxRef::fromYaml(node, "sfx-loop", sfxLib);
     return beam;
 }
 

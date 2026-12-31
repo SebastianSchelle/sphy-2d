@@ -94,7 +94,9 @@ MainWindow::MainWindow(sphy::CmdLinOptionsClient& options)
       config(options.workingdir + "/modules/core/config/client.yaml"),
       renderEngine(config), rmlUiRenderInterface(&renderEngine),
       client(config, model.sendQueue, model.receiveQueue),
-      modManager(config, options), modLoadingHandle(UiDocHandle::Invalid()),
+      modManager(config, options),
+      audioEngine(config, modManager.getSfxLib()),
+      modLoadingHandle(UiDocHandle::Invalid()),
       userInterface(config, &ptrHandle),
       model(&userInterface,
             config,
@@ -114,6 +116,7 @@ MainWindow::MainWindow(sphy::CmdLinOptionsClient& options)
     ptrHandle.userInterface = &userInterface;
     ptrHandle.saveManager = &saveManager;
     ptrHandle.client = &client;
+    ptrHandle.audio = &audioEngine;
 
     uint8_t logLevel = CFG_UINT(config, 1.0f, "loglevel");
     debug::createLogger("logs/logClient.txt", logLevel);
@@ -142,6 +145,7 @@ MainWindow::~MainWindow()
         drainUiTasksForShutdown();
         loadingThread.join();
     }
+    audioEngine.shutdown();
     renderEngine.shutdown();
     Rml::Shutdown();
     bgfx::shutdown();
@@ -168,7 +172,7 @@ bool MainWindow::initPre()
         LG_E("Failed to initialize render engine");
         return false;
     }
-    renderEngine.setWindowSize(wInfo.size.x, wInfo.size.y);
+    renderEngine.setWindowSize(wInfo.size.x, wInfo.size.y, wInfo.scale);
 
     if (!Rml::Initialise())
     {
@@ -179,10 +183,16 @@ bool MainWindow::initPre()
     // Set render interface before creating context
     Rml::SetSystemInterface(&rmlUiSystemInterface);
     Rml::SetRenderInterface(&rmlUiRenderInterface);
-    if (!userInterface.init(wInfo.size))
+    if (!userInterface.init(wInfo.size, wInfo.scale))
     {
         LG_E("Could not initialize user interface");
         return false;
+    }
+
+    // The game is playable without sound
+    if (!audioEngine.init())
+    {
+        LG_W("Audio is disabled");
     }
 
     setupDataModelMenu();
@@ -206,18 +216,6 @@ bool MainWindow::initPost()
     userInterface.postInit();
     userInterface.menuShow();
     userInterface.tipsShow();
-
-    // todo: test
-    misc::RandGen rand(0);
-    auto& animLib = modManager.getAnimationLib();
-    auto skellyData = animLib.getItem(animLib.randomHandle(rand));
-    if (!skellyData)
-    {
-        LG_E("NOOOOO, SKELLYDATA IS MISSING");
-        return false;
-    }
-    testSkelly = skellyData->createSkeleton();
-    testSkelly.setAnimation(0, "run", true);
     return true;
 }
 
@@ -239,6 +237,7 @@ bool MainWindow::createWindow()
                 wWidth = 1080;
                 wHeight = 720;
             }
+            glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
         }
         break;
         case WindowMode::Borderless:
@@ -305,7 +304,7 @@ bool MainWindow::createWindow()
 #elif BX_PLATFORM_WINDOWS
     init.platformData.nwh = glfwGetWin32Window(window);
 #endif
-    glfwGetWindowSize(window, &wInfo.size.x, &wInfo.size.y);
+    wInfo = readWindowInfo();
     init.resolution.width = (uint32_t)wInfo.size.x;
     init.resolution.height = (uint32_t)wInfo.size.y;
     init.resolution.reset = BGFX_RESET_VSYNC;
@@ -402,18 +401,6 @@ void MainWindow::winLoop()
                 break;
             case ClientGameState::MainMenu:
                 renderUniverse();
-                // spine test
-                renderEngine.drawShapeRectangle(
-                    {0.0f, 0.0f},
-                    {50.0f, 50.0f},
-                    0xffffffff,
-                    2.0f / renderEngine.getWorldZoom());
-                testSkelly.skeleton->setScale(0.2f, 0.2f);
-                testSkelly.skeleton->setPosition(
-                    mouseState.mouseCoords.sectorPos.x,
-                    mouseState.mouseCoords.sectorPos.y);
-                testSkelly.update(dt);
-                testSkelly.render(spineIntegration);
                 break;
             case ClientGameState::Authenticated:
                 break;
@@ -834,16 +821,35 @@ void MainWindow::ProcessMouseStateNoui()
     mouseState.lastButtons[2] = mouseState.buttons[2];
 }
 
+WindowInfo MainWindow::readWindowInfo() const
+{
+    WindowInfo info;
+    glfwGetWindowSize(window, &info.size.x, &info.size.y);
+    // Where the window size is not in pixels (macOS), the system already
+    // scales the window
+    int fbWidth = 0;
+    int fbHeight = 0;
+    float scaleX = 1.0f;
+    float scaleY = 1.0f;
+    glfwGetFramebufferSize(window, &fbWidth, &fbHeight);
+    glfwGetWindowContentScale(window, &scaleX, &scaleY);
+    if (fbWidth > 0 && info.size.x > 0 && scaleX > 0.0f)
+    {
+        info.scale = scaleX * float(info.size.x) / float(fbWidth);
+    }
+    return info;
+}
+
 void MainWindow::handleWinResize()
 {
-    int oldWidth = wInfo.size.x, oldHeight = wInfo.size.y;
-    glfwGetWindowSize(window, &wInfo.size.x, &wInfo.size.y);
-    if (wInfo.size.x != oldWidth || wInfo.size.y != oldHeight)
+    const WindowInfo old = wInfo;
+    wInfo = readWindowInfo();
+    if (wInfo.size != old.size || wInfo.scale != old.scale)
     {
         bgfx::reset(
             (uint32_t)wInfo.size.x, (uint32_t)wInfo.size.y, BGFX_RESET_VSYNC);
-        renderEngine.setWindowSize(wInfo.size.x, wInfo.size.y);
-        userInterface.setDimensions(wInfo.size);
+        renderEngine.setWindowSize(wInfo.size.x, wInfo.size.y, wInfo.scale);
+        userInterface.setDimensions(wInfo.size, wInfo.scale);
     }
 }
 
@@ -1076,7 +1082,8 @@ void MainWindow::updateDebugValues(float deltaTimeSec, bool ptrOverUi)
           {"Sector position", pointerPos}}}};
     values.view = {
         {"Window",
-         {{"Size", fmt::format("{} x {}", wInfo.size.x, wInfo.size.y)}}},
+         {{"Size", fmt::format("{} x {}", wInfo.size.x, wInfo.size.y)},
+          {"Scale", fmt::format("{:.2f}", wInfo.scale)}}},
         {"Timing", {{"FPS (smoothed)", fps}, {"Frame", frameTime}}},
         {"World camera",
          {{"Zoom", zoom},
@@ -1305,44 +1312,6 @@ void MainWindow::setupGeneralCtrl()
                             userInterface.processMenuKey(
                                 model.getGameState()
                                 != ClientGameState::MainMenu);
-                            return true;
-                        }});
-
-    userInput.addEvents(
-        {InputEvent::Environment::Menu},
-        "Skelly test",
-        "",
-        InputEvent::Key{.key = GLFW_KEY_8,
-                        .modifiers = 0,
-                        .action = GLFW_PRESS,
-                        .callback = [this](const ui::InputEvent::EventData&)
-                        {
-                            testSkelly.setAnimation(0, "run", true);
-                            return true;
-                        }});
-    userInput.addEvents(
-        {InputEvent::Environment::Menu},
-        "Skelly test 2",
-        "",
-        InputEvent::Key{.key = GLFW_KEY_9,
-                        .modifiers = 0,
-                        .action = GLFW_PRESS,
-                        .callback = [this](const ui::InputEvent::EventData&)
-                        {
-                            testSkelly.setAnimation(0, "jump", false);
-                            testSkelly.addAnimation(0, "run", true, 0.0f);
-                            return true;
-                        }});
-    userInput.addEvents(
-        {InputEvent::Environment::Menu},
-        "Skelly test 3",
-        "",
-        InputEvent::Key{.key = GLFW_KEY_7,
-                        .modifiers = 0,
-                        .action = GLFW_PRESS,
-                        .callback = [this](const ui::InputEvent::EventData&)
-                        {
-                            testSkelly.setAnimation(0, "death", false);
                             return true;
                         }});
 }

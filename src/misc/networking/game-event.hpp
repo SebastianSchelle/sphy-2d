@@ -2,6 +2,7 @@
 #define GAME_EVENT_HPP
 
 #include <comp-ident.hpp>
+#include <comp-phy.hpp>
 #include <std-inc.hpp>
 #include <variant>
 
@@ -46,8 +47,54 @@ struct BeamHitStop
     long startTime;  // time of the related BeamHitStart
 };
 
+/** A turret fired a projectile. Beams have BeamStart and BeamStop instead. */
+struct TurretFire
+{
+    GenericHandle turret;  // module library
+    vec2 pos;              // barrel exit
+    vec2 dir;              // unit vector
+};
+
+/** A turret switched on a beam */
+struct BeamStart
+{
+    GenericHandle32 handle;  // beam in the object pool of the sector
+    GenericHandle turret;    // module library
+    vec2 pos;                // barrel exit
+    vec2 dir;                // unit vector
+};
+
+/** The beam was switched off or its ship does not exist anymore */
+struct BeamStop
+{
+    GenericHandle32 handle;
+    GenericHandle turret;
+    vec2 pos;
+    vec2 dir;
+    long startTime;  // time of the related BeamStart
+};
+
+/** Two objects (ships, asteroids, stations, ...) started to touch */
+struct Collision
+{
+    ecs::EntityId ent1;
+    ecs::EntityId ent2;
+    // The client may not know the entities, so their types are sent, too
+    ecs::CollisionLayer type1 = ecs::CollisionLayer::All;
+    ecs::CollisionLayer type2 = ecs::CollisionLayer::All;
+    vec2 pos;
+    float speed;   // approaching speed of the surfaces [m/s]
+    float energy;  // kinetic energy of this movement
+};
+
 /** The index is the type sent to the client, only append */
-using Data = std::variant<ProjectileHit, BeamHitStart, BeamHitStop>;
+using Data = std::variant<ProjectileHit,
+                          BeamHitStart,
+                          BeamHitStop,
+                          TurretFire,
+                          BeamStart,
+                          BeamStop,
+                          Collision>;
 
 struct Event
 {
@@ -81,6 +128,41 @@ EXT_DES(BeamHitStart, SER_EVENT_BEAM_HIT_START)
     s.value8b(o.startTime);
 EXT_SER(BeamHitStop, SER_EVENT_BEAM_HIT_STOP)
 EXT_DES(BeamHitStop, SER_EVENT_BEAM_HIT_STOP)
+
+#define SER_EVENT_TURRET_FIRE                                                  \
+    SOBJ(o.turret);                                                            \
+    SOBJ(o.pos);                                                               \
+    SOBJ(o.dir);
+EXT_SER(TurretFire, SER_EVENT_TURRET_FIRE)
+EXT_DES(TurretFire, SER_EVENT_TURRET_FIRE)
+
+#define SER_EVENT_BEAM_START                                                   \
+    SOBJ(o.handle);                                                            \
+    SOBJ(o.turret);                                                            \
+    SOBJ(o.pos);                                                               \
+    SOBJ(o.dir);
+EXT_SER(BeamStart, SER_EVENT_BEAM_START)
+EXT_DES(BeamStart, SER_EVENT_BEAM_START)
+
+#define SER_EVENT_BEAM_STOP                                                    \
+    SOBJ(o.handle);                                                            \
+    SOBJ(o.turret);                                                            \
+    SOBJ(o.pos);                                                               \
+    SOBJ(o.dir);                                                               \
+    s.value8b(o.startTime);
+EXT_SER(BeamStop, SER_EVENT_BEAM_STOP)
+EXT_DES(BeamStop, SER_EVENT_BEAM_STOP)
+
+#define SER_EVENT_COLLISION                                                    \
+    SOBJ(o.ent1);                                                              \
+    SOBJ(o.ent2);                                                              \
+    s.value1b(o.type1);                                                        \
+    s.value1b(o.type2);                                                        \
+    SOBJ(o.pos);                                                               \
+    S4b(o.speed);                                                              \
+    S4b(o.energy);
+EXT_SER(Collision, SER_EVENT_COLLISION)
+EXT_DES(Collision, SER_EVENT_COLLISION)
 
 template <typename S> void writeEvent(S& ser, const Event& ev)
 {

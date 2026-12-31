@@ -2,6 +2,8 @@
 #define MODDING_TOOLS_HPP
 
 #include "std-inc.hpp"
+#include <map>
+#include <yaml-cpp/yaml.h>
 #include <RmlUi/Core/DataModelHandle.h>
 #include <RmlUi/Core/Event.h>
 #include <lib-hull.hpp>
@@ -165,6 +167,8 @@ struct ProjectileInfo
     float lifetimeVal = 10.0f;
     string damageType = "Kinetic";
     def::DamageType damageTypeVal = def::DamageType::Kinetic;
+    // Sounds (sfx-*), not editable but kept when saving
+    std::map<string, YAML::Node> sfx;
 };
 
 struct MissileInfo
@@ -242,6 +246,8 @@ struct ModuleInfo
     /** `data.min-angle` / `data.max-angle` — rotation limits (deg), 0 = forward. */
     string turretMinAngle = "-180";
     float turretMinAngleVal = -180.0f;
+    // Sounds (sfx-*), not editable but kept when saving
+    std::map<string, YAML::Node> sfx;
     string turretMaxAngle = "180";
     float turretMaxAngleVal = 180.0f;
     /** Projectile-like turret params (`proj-dmg`, `exit-speed`, `reload-time`). */

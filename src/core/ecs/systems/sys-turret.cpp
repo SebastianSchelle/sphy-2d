@@ -13,6 +13,7 @@
 #include "turret-def.hpp"
 #include <cmath>
 #include <engine.hpp>
+#include <event-dispatcher.hpp>
 #define GLM_ENABLE_EXPERIMENTAL
 #include <glm/gtx/norm.hpp>
 
@@ -76,6 +77,11 @@ inline static void calcExitNDir(const ecs::Transform& parentTr,
     exit = parentTr.pos + smath::rotateVec2(barrelExit, s, c);
     const vec2 fireDir = smath::rotateVec2(vec2(0.0f, 1.0f), s, c);
     vel = fireDir * exitSpeed;
+}
+
+inline static vec2 fireDirection(float rot)
+{
+    return smath::rotateVec2(vec2(0.0f, 1.0f), sinf(rot), cosf(rot));
 }
 
 inline vec2 getEntityVel(ecs::PtrHandle* ptrHandle,
@@ -257,6 +263,15 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                                     .proj = projectileData.projectile,
                                     .vel = parVel + vel,
                                     .lifetimeMax = proj->lifetime});
+                            ptrHandle->events->pushLocal(
+                                ptrHandle,
+                                sector->getId(),
+                                exit,
+                                ptrHandle->events->config.turretFireRadius,
+                                event::TurretFire{
+                                    .turret = moduleHandle.toGenericHandle(),
+                                    .pos = exit,
+                                    .dir = fireDirection(rot)});
                         }
                     }
                     break;
@@ -297,7 +312,23 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                                         opool::Beam{
                                             .origin{.pos = exit, .rot = rot},
                                             .collExcept = module.parent,
-                                            .beam = laserData.beam});
+                                            .beam = laserData.beam,
+                                            .turret =
+                                                moduleHandle.toGenericHandle(),
+                                            .startTime = ptrHandle->simTime});
+                                // The stop event is created by sysBeamPhysics
+                                ptrHandle->events->pushLocal(
+                                    ptrHandle,
+                                    sector->getId(),
+                                    exit,
+                                    ptrHandle->events->config.turretFireRadius,
+                                    event::BeamStart{
+                                        .handle =
+                                            laserState.beam.toGenericHandle(),
+                                        .turret =
+                                            moduleHandle.toGenericHandle(),
+                                        .pos = exit,
+                                        .dir = fireDirection(rot)});
                                 laserState.timer = laserData.onTime;
                                 laserState.state = LState::On;
                             }

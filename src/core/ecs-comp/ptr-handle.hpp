@@ -62,6 +62,11 @@ namespace mod
 class ModManager;
 }
 
+namespace audio
+{
+class AudioEngine;
+}
+
 namespace ecs
 {
 class RegistryMapping;
@@ -100,6 +105,7 @@ struct PtrHandle
     sphyc::SaveManager* saveManager;
     ui::Localisation* locale;
     ui::UserInterface* userInterface;
+    audio::AudioEngine* audio;
 #endif
 };
 

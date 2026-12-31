@@ -10,6 +10,18 @@
 namespace sphys
 {
 
+void EventDispatcher::pushLocal(const ecs::PtrHandle* ptrHandle,
+                                uint32_t sectorId,
+                                const vec2& pos,
+                                float radius,
+                                const event::Data& data)
+{
+    push({.event = {.time = ptrHandle->simTime,
+                    .sectorId = sectorId,
+                    .data = data},
+          .area = EventArea{.pos = pos, .radius = radius}});
+}
+
 void EventDispatcher::dispatch(
     const vector<def::ClientInfoHandle>& activeClients,
     con::ItemLib<def::ClientInfo>& clientLib,

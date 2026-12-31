@@ -6,6 +6,7 @@ set(MISC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../misc)
 add_subdirectory(render)
 add_subdirectory(ui)
 add_subdirectory(spine)
+add_subdirectory(audio)
 
 
 set(CLIENT_INC_PUBLIC
@@ -23,6 +24,7 @@ set(CLIENT_INC_PUBLIC
 
 set(CLIENT_SOURCES
     client.cpp
+    audio/audio-engine.cpp
     model.cpp
     debug-overlay.cpp
     main.cpp
@@ -50,6 +52,7 @@ set(LIBS_PUB
     sphy_core_opool_client
     sphy_core_faction
     sphy_client_spine
+    sphy_client_audio
 )
 
 set(BGFX_BUILD ${BGFX_DIR}/build/cmake)

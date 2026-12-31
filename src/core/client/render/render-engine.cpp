@@ -386,8 +386,9 @@ void RenderEngine::renderCompiledGeometry(GeometryHandle geometryHandle,
 }
 
 
-void RenderEngine::setWindowSize(int width, int height)
+void RenderEngine::setWindowSize(int width, int height, float scale)
 {
+    displayScale = scale;
     winWidth = width;
     winHeight = height;
     updateOrtho();
@@ -491,15 +492,17 @@ void RenderEngine::updateWorldView(float dt)
         zoomSmoothing = true;
     }
 
+    const float pxPerMeter = worldZoom * displayScale;
+
     // Keep zoomWorldPos under zoomPxPos for this zoom. Must run before the
     // view matrix is built — panning afterwards left the drawn frame one
     // zoom step behind (error grows with distance from screen center).
     if (zoomSmoothing)
     {
         worldCameraX =
-            zoomWorldPos.x - (zoomPxPos.x - winWidth * 0.5f) / worldZoom;
+            zoomWorldPos.x - (zoomPxPos.x - winWidth * 0.5f) / pxPerMeter;
         worldCameraY =
-            zoomWorldPos.y - (zoomPxPos.y - winHeight * 0.5f) / worldZoom;
+            zoomWorldPos.y - (zoomPxPos.y - winHeight * 0.5f) / pxPerMeter;
         const float camXBefore = worldCameraX;
         const float camYBefore = worldCameraY;
         applyCameraSectorRebase();
@@ -509,9 +512,9 @@ void RenderEngine::updateWorldView(float dt)
 
     float scaleMtx[16];
     float transMtx[16];
-    float trX = -worldCameraX + (winWidth * 0.5f) / worldZoom;
-    float trY = -worldCameraY + (winHeight * 0.5f) / worldZoom;
-    bx::mtxScale(scaleMtx, worldZoom, worldZoom, 1.0f);
+    float trX = -worldCameraX + (winWidth * 0.5f) / pxPerMeter;
+    float trY = -worldCameraY + (winHeight * 0.5f) / pxPerMeter;
+    bx::mtxScale(scaleMtx, pxPerMeter, pxPerMeter, 1.0f);
     bx::mtxTranslate(transMtx, trX, trY, 0.0f);
     bx::mtxMul(worldView, transMtx, scaleMtx);
     bx::mtxMul(worldViewProj, worldView, ortho);

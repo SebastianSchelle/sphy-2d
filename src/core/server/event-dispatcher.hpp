@@ -41,6 +41,8 @@ class EventDispatcher
     {
         float projectileHitRadius = 1000.0f;
         float beamHitRadius = 1000.0f;
+        float turretFireRadius = 1000.0f;  // also for all data of beams
+        float collisionRadius = 1000.0f;
         float realtimeZoomThr = 0.05f;
     };
     Config config;
@@ -50,6 +52,12 @@ class EventDispatcher
     {
         queue.enqueue(ev);
     }
+    /** Event for all clients close to pos, at the current server time */
+    void pushLocal(const ecs::PtrHandle* ptrHandle,
+                   uint32_t sectorId,
+                   const vec2& pos,
+                   float radius,
+                   const event::Data& data);
     /** Sends and removes all events, one message per client */
     void dispatch(const vector<def::ClientInfoHandle>& activeClients,
                   con::ItemLib<def::ClientInfo>& clientLib,

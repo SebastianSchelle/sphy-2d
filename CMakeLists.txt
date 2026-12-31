@@ -254,9 +254,33 @@ target_include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/entt/src
 )
 
+add_executable(
+    test-audio
+    test/test-audio.cpp
+    src/core/game-objects/libraries/lib-sfx.cpp
+)
+target_link_libraries(
+    test-audio
+    PRIVATE
+    sphy_client_audio
+    helper
+    ${TEST_LIBS}
+)
+target_include_directories(
+    test-audio
+    PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/helper
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/game-objects/libraries
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/magic_enum/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/bitsery/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/glm
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/entt/src
+)
+
 include(GoogleTest)
 gtest_discover_tests(test-shelf-allocator)
 gtest_discover_tests(test-coll-sweep)
 gtest_discover_tests(test-collision)
 gtest_discover_tests(test-client-sync)
 gtest_discover_tests(test-world-setup)
+gtest_discover_tests(test-audio)

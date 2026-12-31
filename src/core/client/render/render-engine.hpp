@@ -134,7 +134,15 @@ class RenderEngine
     void startFrame();
     void endFrame();
 
-    void setWindowSize(int width, int height);
+    /**
+     * @param width, height  size in pixels
+     * @param scale          display scale, zoom 1 is this many pixels per meter
+     */
+    void setWindowSize(int width, int height, float scale);
+    float getDisplayScale() const
+    {
+        return displayScale;
+    }
     glm::ivec2 getWindowPixelSize() const
     {
         return {winWidth, winHeight};
@@ -372,6 +380,7 @@ class RenderEngine
 
     int winWidth;
     int winHeight;
+    float displayScale = 1.0f;
     float ortho[16];
     float worldCameraX = 0.0f;
     float worldCameraY = 0.0f;

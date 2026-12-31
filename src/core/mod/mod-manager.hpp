@@ -30,6 +30,7 @@ class UserInterface;
 #include <lib-modules.hpp>
 #include <lib-projectile.hpp>
 #include <lib-recipes.hpp>
+#include <lib-sfx.hpp>
 #include <lib-station-part.hpp>
 #include <lib-textures.hpp>
 #include <std-inc.hpp>
@@ -245,6 +246,10 @@ class ModManager
     {
         return animationLib;
     }
+    con::ItemLib<gobj::Sfx>& getSfxLib()
+    {
+        return sfxLib;
+    }
 
   private:
     bool checkDependency(const std::string& modId,
@@ -254,6 +259,7 @@ class ModManager
     bool loadMod(PtrHandles& ptrHandles, const ModInfo& modInfo);
     bool loadTextures(PtrHandles& ptrHandles, const ModInfo& modInfo);
     bool loadAnimations(PtrHandles& ptrHandles, const ModInfo& modInfo);
+    bool loadSfx(const ModInfo& modInfo);
 #ifdef CLIENT
     bool loadShaders(PtrHandles& ptrHandles,
                      const ModInfo& modInfo,
@@ -316,6 +322,7 @@ class ModManager
     con::ItemLib<gobj::Beam> beamLib;
     con::ItemLib<gobj::ShipRecipe> shipRecipeLib;
     con::ItemLib<gfx::AnimationData> animationLib;
+    con::ItemLib<gobj::Sfx> sfxLib;
 };
 
 }  // namespace mod

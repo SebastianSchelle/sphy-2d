@@ -4,6 +4,7 @@
 #include <daScript/daScriptModule.h>
 #include <daScript/misc/free_list.h>
 #include <filesystem>
+#include <map>
 #include <mod-manager.hpp>
 #include <sphy-bindings.hpp>
 #include <yaml-cpp/yaml.h>
@@ -287,6 +288,10 @@ bool ModManager::loadMod(PtrHandles& ptrHandles, const ModInfo& modInfo)
         {
             return false;
         }
+        if (!loadSfx(modInfo))
+        {
+            return false;
+        }
 #ifdef CLIENT
         if (!loadFonts(ptrHandles, modInfo))
         {
@@ -528,7 +533,8 @@ bool ModManager::loadGameLib(PtrHandles& ptrHandles,
                          [&](const std::string& objName, const YAML::Node& node)
                          {
                              const gobj::Projectile projectile =
-                                 gobj::Projectile::fromYaml(node, texturesLib);
+                                 gobj::Projectile::fromYaml(
+                                     node, texturesLib, sfxLib);
                              string key = projectile.name != ""
                                               ? projectile.name
                                               : objName;
@@ -548,7 +554,8 @@ bool ModManager::loadGameLib(PtrHandles& ptrHandles,
         foreachObjectDef(libs["beams"],
                          [&](const std::string& objName, const YAML::Node& node)
                          {
-                             const gobj::Beam beam = gobj::Beam::fromYaml(node);
+                             const gobj::Beam beam =
+                                 gobj::Beam::fromYaml(node, sfxLib);
                              string key = beam.name != "" ? beam.name : objName;
                              beamLib.addItem(key, beam);
                              LG_I("Added beam: {}", key);
@@ -561,7 +568,12 @@ bool ModManager::loadGameLib(PtrHandles& ptrHandles,
             [&](const std::string& objName, const YAML::Node& node)
             {
                 const gobj::Module module = gobj::Module::fromYaml(
-                    node, texturesLib, projectileLib, missileLib, beamLib);
+                    node,
+                    texturesLib,
+                    projectileLib,
+                    missileLib,
+                    beamLib,
+                    sfxLib);
                 string key = module.name != "" ? module.name : objName;
                 moduleLib.addItem(key, module);
                 LG_I("Added module: {}", key);
@@ -767,6 +779,63 @@ bool ModManager::loadTextures(PtrHandles& ptrHandles, const ModInfo& modInfo)
                 }
             }
         }
+    }
+    return true;
+}
+
+bool ModManager::loadSfx(const ModInfo& modInfo)
+{
+    const std::string sfxDir = modInfo.modDir + "/assets/sfx";
+    if (!std::filesystem::exists(sfxDir))
+    {
+        LG_I("Sfx directory not found: {}", sfxDir);
+        return true;
+    }
+    // Takes of all sounds. Sorted, as the handles are sent from the server to
+    // the client.
+    std::map<std::string, std::vector<std::filesystem::path>> files;
+    for (const auto& entry :
+         std::filesystem::recursive_directory_iterator(sfxDir))
+    {
+        const std::string ext = entry.path().extension().string();
+        if (!entry.is_regular_file()
+            || (ext != ".wav" && ext != ".ogg" && ext != ".flac"
+                && ext != ".mp3"))
+        {
+            continue;
+        }
+        std::string name = entry.path().stem().string();
+        const size_t dot = name.find_last_of('.');
+        if (dot != std::string::npos && dot > 0 && dot + 1 < name.size()
+            && name.find_first_not_of("0123456789", dot + 1)
+                   == std::string::npos)
+        {
+            name.resize(dot);
+        }
+        files[name].push_back(entry.path());
+    }
+    for (auto& [name, takes] : files)
+    {
+        gobj::Sfx sfx;
+#ifdef CLIENT
+        std::sort(takes.begin(), takes.end());
+        for (const auto& file : takes)
+        {
+            // A broken sound is no reason to stop, it stays silent
+            auto sound = audio::loadSound(name, file.string());
+            if (!sound)
+            {
+                LG_E("Failed to load sound: {}", file.string());
+                continue;
+            }
+            LG_I("Loaded sound: {} ({} channels, {:.2f} s)",
+                 file.filename().string(),
+                 sound->channels,
+                 (float)sound->frames() / audio::kSampleRate);
+            sfx.takes.push_back(std::move(sound));
+        }
+#endif
+        sfxLib.addItem(name, sfx);
     }
     return true;
 }

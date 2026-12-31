@@ -7,6 +7,7 @@
 #include "ptr-handle.hpp"
 #include "save-manager.hpp"
 #include "spine-integration.hpp"
+#include <audio-engine.hpp>
 #include "std-inc.hpp"
 #include <GLFW/glfw3.h>
 #include <bgfx/bgfx.h>
@@ -72,6 +73,7 @@ struct MouseState
 struct WindowInfo
 {
     glm::ivec2 size;
+    float scale = 1.0f;  // display scale
 };
 
 // struct UiMenuConnectData
@@ -171,6 +173,8 @@ class MainWindow
     void startLocalServer(const string& savedir, const string& worldConf = "");
 
     GLFWwindow* window;
+    /** Reads size and display scale of the window */
+    WindowInfo readWindowInfo() const;
     WindowInfo wInfo;
     MouseState mouseState;
     // Object under the pointer when the right button was pressed (map mode)
@@ -181,6 +185,7 @@ class MainWindow
     cfg::ConfigManager config;
     sphy::CmdLinOptionsClient options;
     mod::ModManager modManager;
+    audio::AudioEngine audioEngine;
     ui::UserInterface userInterface;
     modding::ModdingTools moddingTools;
     AtlasDebugView atlasDebug;
@@ -211,8 +216,6 @@ class MainWindow
     float filteredFps = 60.0f;
     ecs::PtrHandle ptrHandle;
     osh::Process localServerProc;
-
-    gfx::SkeletonInstance testSkelly;
 };
 
 }  // namespace ui

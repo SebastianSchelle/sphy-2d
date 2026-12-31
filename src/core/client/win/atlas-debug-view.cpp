@@ -258,7 +258,8 @@ void AtlasDebugView::draw()
     const uint8_t layer = static_cast<uint8_t>(
         std::clamp(layerIndex, 0, std::max(0, layerMax)));
     const glm::ivec2 winPx = engine->getWindowPixelSize();
-    const int previewW = std::max(1, winPx.x - kSidebarWidthPx);
+    const int previewW = std::max(
+        1, winPx.x - int(kSidebarWidthPx * engine->getDisplayScale()));
     const int previewH = std::max(1, winPx.y);
     engine->drawAtlasDebugLayer(0,
                                 info.handle,

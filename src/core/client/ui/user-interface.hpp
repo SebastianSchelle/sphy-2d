@@ -66,10 +66,11 @@ class UserInterface
 
     UserInterface(cfg::ConfigManager& config, ecs::PtrHandle* ptrHandle);
     ~UserInterface();
-    bool init(glm::ivec2 windowSize);
+    bool init(glm::ivec2 windowSize, float displayScale);
     bool postInit();
     void update();
-    void setDimensions(glm::ivec2 windowSize);
+    /** @param displayScale  multiplied with the ui.scale setting */
+    void setDimensions(glm::ivec2 windowSize, float displayScale);
     bool processMouseMove(glm::ivec2 mousePos, int keyMod);
     bool processMouseButtonDown(int button, int keyMod);
     bool processMouseButtonUp(int button, int keyMod);
@@ -186,6 +187,7 @@ class UserInterface
 
     con::ItemLib<Rml::ElementDocument*> rmlDocLib;
     Rml::Context* rmlContext;
+    float uiScale = 1.0f;
     ecs::PtrHandle* ptrHandle;
 
     bool mouseOverUi;

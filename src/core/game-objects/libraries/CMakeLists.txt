@@ -9,6 +9,7 @@ target_sources(sphy_core_game_objects_libs INTERFACE
     lib-item.cpp
     lib-asteroid.cpp
     lib-recipes.cpp
+    lib-sfx.cpp
 )
 
 target_include_directories(sphy_core_game_objects_libs

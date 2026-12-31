@@ -77,6 +77,11 @@ class Constraint
             p.massN = effectiveMass(p, normal);
             p.massT = effectiveMass(p, tangent);
             const float approach = glm::dot(relativeVel(p), normal);
+            if (-approach > impactSpeed)
+            {
+                impactSpeed = -approach;
+                impactEnergy = 0.5f * p.massN * approach * approach;
+            }
             p.bounce =
                 approach < -kMinBounceSpeed ? -restitution * approach : 0.0f;
         }
@@ -104,6 +109,17 @@ class Constraint
             apply(p, normal * (newN - p.impulseN));
             p.impulseN = newN;
         }
+    }
+
+    /** Approaching speed before the collision, 0 if separating */
+    float getImpactSpeed() const
+    {
+        return impactSpeed;
+    }
+    /** Kinetic energy of the approaching movement */
+    float getImpactEnergy() const
+    {
+        return impactEnergy;
     }
 
     /** After the last iteration of all constraints */
@@ -178,6 +194,8 @@ class Constraint
     vec2 tangent;
     int count;
     Point points[2];
+    float impactSpeed = 0.0f;
+    float impactEnergy = 0.0f;
     Params params;
     float maxRotA;
     float maxRotB;

@@ -138,7 +138,8 @@ Collector Collector::fromYaml(const YAML::Node& node,
 Turret Turret::fromYaml(const YAML::Node& node,
                         con::ItemLib<gobj::Projectile>& projectileLib,
                         con::ItemLib<gobj::Missile>& missileLib,
-                        con::ItemLib<gobj::Beam>& beamLib)
+                        con::ItemLib<gobj::Beam>& beamLib,
+                        const con::ItemLib<gobj::Sfx>& sfxLib)
 {
     Turret turret{};
     string turretTypeStr = string(magic_enum::enum_name(turret.type));
@@ -184,6 +185,10 @@ Turret Turret::fromYaml(const YAML::Node& node,
     }
     turret.minAngle = smath::degToRad(minAngleDeg);
     turret.maxAngle = smath::degToRad(maxAngleDeg);
+
+    turret.sfxFire = SfxRef::fromYaml(node, "sfx-fire", sfxLib);
+    turret.sfxOn = SfxRef::fromYaml(node, "sfx-on", sfxLib);
+    turret.sfxOff = SfxRef::fromYaml(node, "sfx-off", sfxLib);
 
     switch (turret.type)
     {
@@ -284,7 +289,8 @@ Module Module::fromYaml(const YAML::Node& node,
                         const con::ItemLib<gobj::Textures>& texturesLib,
                         con::ItemLib<gobj::Projectile>& projectileLib,
                         con::ItemLib<gobj::Missile>& missileLib,
-                        con::ItemLib<gobj::Beam>& beamLib)
+                        con::ItemLib<gobj::Beam>& beamLib,
+                        const con::ItemLib<gobj::Sfx>& sfxLib)
 {
     Module module;
     TRY_YAML_DICT(module.name, node["name"], "");
@@ -332,7 +338,7 @@ Module Module::fromYaml(const YAML::Node& node,
                 break;
             case ModuleType::Turret:
                 module.data = mdata::Turret::fromYaml(
-                    dataNode, projectileLib, missileLib, beamLib);
+                    dataNode, projectileLib, missileLib, beamLib, sfxLib);
                 break;
             default:
                 break;
