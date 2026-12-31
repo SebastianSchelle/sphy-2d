@@ -2,6 +2,7 @@
 #include <event-queue.hpp>
 #include <gtest/gtest.h>
 #include <obj-pool-client.hpp>
+#include <star-parallax.hpp>
 
 using Interpol = InterpolData<opool::vec2Mixer>;
 using ProjPool = opool::OpoolClient<opool::ProjClient>;
@@ -199,4 +200,50 @@ TEST(GameEvent, SerializeMultiple)
               ecs::CollisionLayer::Asteroid);
     EXPECT_EQ(std::get<event::Collision>(ev.data).energy, 8.0f);
     EXPECT_EQ(des.adapter().currentReadPos(), size);
+}
+
+TEST(StarParallax, ContinuousAtSectorBorders)
+{
+    constexpr double sectorSize = 5000.0;
+    gfx::StarParallax stars;
+    stars.setSpeed(0.03f);
+    glm::vec2 lastOffset = {0.0f, 0.0f};
+    int sector = 1000;
+    float pos = 0.0f;
+    // Many sectors at 100 m per frame
+    for (int i = 0; i < 5000; ++i)
+    {
+        pos += 100.0f;
+        if (pos > sectorSize / 2.0)
+        {
+            pos -= sectorSize;
+            ++sector;
+        }
+        stars.update({sector * sectorSize + pos, 0.0}, 2000.0);
+        const glm::vec2 offset = stars.getOffset();
+        EXPECT_LE(std::abs(offset.x), gfx::StarParallax::kPeriod / 2.0 + 1e-6);
+        double step = offset.x - lastOffset.x;
+        step -= gfx::StarParallax::kPeriod
+                * std::round(step / gfx::StarParallax::kPeriod);
+        if (i > 0)
+        {
+            // 100 m of 2000 m, medium layer
+            EXPECT_NEAR(step, 0.05 * 0.03 * 0.01, 3e-7);
+        }
+        EXPECT_EQ(offset.y, 0.0f);
+        lastOffset = offset;
+    }
+}
+
+TEST(StarParallax, ZoomDoesNotMoveStars)
+{
+    gfx::StarParallax stars;
+    stars.setSpeed(0.03f);
+    stars.update({1e6, -1e6}, 100.0);
+    EXPECT_EQ(stars.getOffset(), glm::vec2(0.0f, 0.0f));
+    stars.update({1e6 + 50.0, -1e6}, 100.0);
+    const auto offset = stars.getOffset();
+    EXPECT_GT(offset.x, 0.0f);
+    stars.update({1e6 + 50.0, -1e6}, 5000.0);
+    EXPECT_EQ(stars.getOffset(), offset);
 }

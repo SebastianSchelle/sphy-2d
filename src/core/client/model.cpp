@@ -1490,7 +1490,7 @@ void Model::drawRealtimeBeams(gfx::RenderEngine& renderer,
         };
         sector->beams.visit(
             [&renderer, &visibleBounds, this, &bound](
-                const GenericHandle32&, const opool::BeamClient& beam)
+                const GenericHandle32& handle, const opool::BeamClient& beam)
             {
                 opool::LineMixer lineMix;
                 if (beam.line.interpolate(rendertime, lineMix, {}))
@@ -1513,12 +1513,15 @@ void Model::drawRealtimeBeams(gfx::RenderEngine& renderer,
                                     bound.sectorId,
                                     renderer.getSectorOffsetX(),
                                     renderer.getSectorOffsetY());
-                            renderer.drawLine(
-                                worldPosOffset + lineMix.pos1,
-                                worldPosOffset + lineMix.pos2,
-                                beamD->color,
-                                beamD->width,
-                                gfx::RenderEngine::zIdxProjectile);
+                            // Beams without a hit have the full range
+                            const bool hit = glm::distance(pos1, pos2)
+                                             < 0.98f * beamD->range;
+                            renderer.drawBeam(worldPosOffset + pos1,
+                                              worldPosOffset + pos2,
+                                              beamD->color,
+                                              beamD->width,
+                                              hit,
+                                              handle.idx);
                         }
                     }
                 }

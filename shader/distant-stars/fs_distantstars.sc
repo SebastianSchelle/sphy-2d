@@ -2,7 +2,8 @@
 #include <../common.sc>
 
 uniform vec4 u_time;
-uniform vec4 u_screenPos;
+// xy: movement of the camera, see star-parallax.hpp (uses tile and zoom)
+uniform vec4 u_starOffset;
 
 #define iterations 17
 #define formuparam 0.53
@@ -12,7 +13,6 @@ uniform vec4 u_screenPos;
 
 #define zoom   0.0800
 #define tile   0.850
-#define speed  0.000000010 
 
 #define brightness 0.00005
 #define darkmatter 0.300
@@ -61,19 +61,23 @@ vec4 nebula(vec2 uv, float time) {
 
 void main() {
     vec2 uv = (gl_FragCoord.xy / u_viewRect.zw) - vec2(0.5,0.5);
-    vec2 pos = uv * u_screenPos.zw + u_screenPos.xy;
     uv.y *= u_viewRect.w/u_viewRect.z;
     float time = u_time.x;
 	vec3 dir=vec3(uv*zoom, 1.);
 
 	vec3 from=vec3(1.,.5,0.5);
-	from += vec3(u_screenPos.x*speed, u_screenPos.y*speed, 0.5);
+	from += vec3(0.0, 0.0, 0.5);
 
     //volumetric rendering
 	float s=0.1,fade=1.;
 	vec3 v=vec3(0.);
 	for (int r=0; r<volsteps; r++) {
-		vec3 p=from+s*dir*.5;
+		// Layers further away move slower, as dir spreads them more. Many stars
+		// are smaller than a pixel, so each layer moves in whole pixels.
+		// Otherwise the stars would flicker.
+		float px=s*.5*zoom/u_viewRect.z;
+		vec2 offs=floor(u_starOffset.xy/px+0.5)*px;
+		vec3 p=from+s*dir*.5+vec3(offs,0.);
 		p = abs(vec3(tile)-mod(p,vec3(tile*2.))); // tiling fold
 		float pa,a=pa=0.;
 		for (int i=0; i<iterations; i++) { 
@@ -92,7 +96,7 @@ void main() {
 	}
 	v=mix(vec3(length(v)),v,saturation); //color adjust
 
-	vec4 n = nebula(pos*0.0001, time);
+	vec4 n = nebula(vec2(0.0, 0.0), time);
 	v = mix(v*0.01, n.rgb, n.a);
 	gl_FragColor = vec4(v,1.);	
 }

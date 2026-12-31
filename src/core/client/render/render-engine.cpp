@@ -33,6 +33,7 @@ bgfx::VertexLayout VertexPosColTex::ms_decl;
 bgfx::VertexLayout PosVertex::ms_decl;
 bgfx::VertexLayout PosColorVertex::ms_decl;
 bgfx::VertexLayout PosColorShapeVertex::ms_decl;
+bgfx::VertexLayout BeamVertex::ms_decl;
 bgfx::VertexLayout VertexSpine::ms_decl;
 
 static const PosVertex vertRectangle[] = {{-0.5f, -0.5f},
@@ -166,6 +167,8 @@ bool RenderEngine::initPre()
             camMoveCfg[static_cast<size_t>(binding.mode)].maxZoom};
     }
 
+    starParallax.setSpeed(CFG_FLOAT(config, 0.12f, "gfx", "star-parallax"));
+
     maxTexPerDrawCall =
         CFG_INT(config, 1024.0f, "gfx", "max-tex-per-draw-call");
 
@@ -178,6 +181,7 @@ bool RenderEngine::initPre()
     PosColorVertex::init();
     PosVertex::init();
     PosColorShapeVertex::init();
+    BeamVertex::init();
     VertexSpine::init();
 
     vbhRectangle = bgfx::createVertexBuffer(
@@ -229,6 +233,12 @@ bool RenderEngine::initPre()
         u_time = bgfx::createUniform("u_time", bgfx::UniformType::Vec4);
     }
 
+    if (!bgfx::isValid(u_starOffset))
+    {
+        u_starOffset =
+            bgfx::createUniform("u_starOffset", bgfx::UniformType::Vec4);
+    }
+
     if (!bgfx::isValid(u_grid))
     {
         u_grid = bgfx::createUniform("u_grid", bgfx::UniformType::Vec4);
@@ -274,6 +284,12 @@ bool RenderEngine::initPost()
     if (!shaderHandleTexRect.isValid())
     {
         LG_E("Could not load texrect shader");
+        shutdown();
+    }
+    shaderHandleBeam = getShaderHandle("beam");
+    if (!shaderHandleBeam.isValid())
+    {
+        LG_E("Could not load beam shader");
         shutdown();
     }
     return true;
@@ -510,6 +526,12 @@ void RenderEngine::updateWorldView(float dt)
         zoomWorldPos.y += worldCameraY - camYBefore;
     }
 
+    // The camera position jumps at sector borders, the global position does not
+    const double sectorSize = worldShape ? worldShape->sectorSize : 0.0;
+    starParallax.update({sectorOffsetX * sectorSize + worldCameraX,
+                         sectorOffsetY * sectorSize + worldCameraY},
+                        winWidth / pxPerMeter);
+
     float scaleMtx[16];
     float transMtx[16];
     float trX = -worldCameraX + (winWidth * 0.5f) / pxPerMeter;
@@ -728,6 +750,11 @@ void RenderEngine::cleanupAll()
         bgfx::destroy(u_time);
         u_time = BGFX_INVALID_HANDLE;
     }
+    if (bgfx::isValid(u_starOffset))
+    {
+        bgfx::destroy(u_starOffset);
+        u_starOffset = BGFX_INVALID_HANDLE;
+    }
     if (bgfx::isValid(u_grid))
     {
         bgfx::destroy(u_grid);
@@ -835,6 +862,9 @@ void RenderEngine::startFrame()
     frameTime = (float)tim::durationU(startTime, now) / 1000000.0f;
     float timeVec[4] = {frameTime, 0.0f, 0.0f, 0.0f};
     bgfx::setUniform(u_time, timeVec);
+    const vec2 stars = starParallax.getOffset();
+    const float starVec[4] = {stars.x, stars.y, 0.0f, 0.0f};
+    bgfx::setUniform(u_starOffset, starVec);
 }
 
 void RenderEngine::endFrame()
@@ -1091,6 +1121,72 @@ void RenderEngine::drawLine(const glm::vec2& start,
     vec2 size = vec2(len, thickness);
     drawShapeRectangle(
         (start + end) / 2.0f, size, colorABGR, thickness, rot, zIndex, viewId);
+}
+
+void RenderEngine::drawBeam(const glm::vec2& start,
+                            const glm::vec2& end,
+                            uint32_t colorABGR,
+                            float width,
+                            bool hit,
+                            uint32_t seed)
+{
+    const float length = glm::length(end - start);
+    if (length < 1e-3f || width <= 0.0f)
+    {
+        return;
+    }
+    // Space for the glow, in beam widths
+    constexpr float extent = 4.5f;
+    // Thinner beams would flicker. They get wider and darker instead, but not
+    // as much as in reality to stay visible when zoomed out.
+    constexpr float minWidthPx = 2.0f;
+    const float drawWidth = std::max(width, minWidthPx / worldZoom);
+    // The colors of beams are made for low alpha values
+    const float alpha = float(colorABGR >> 24) / 255.0f;
+    const float power =
+        4.0f * std::sqrt(alpha) * std::pow(width / drawWidth, 0.4f);
+
+    prepareTransient(
+        RenderState::DrawTransient,
+        kWorldView,
+        BGFX_INVALID_HANDLE,
+        shaderHandleBeam,
+        BeamVertex::ms_decl,
+        // Adds light, but bright areas do not become a flat color
+        BGFX_STATE_WRITE_RGB
+            | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
+                                    BGFX_STATE_BLEND_INV_SRC_COLOR),
+        6,
+        4);
+
+    const vec2 dir = (end - start) / length;
+    const vec2 side = vec2(-dir.y, dir.x);
+    const float len = length / drawWidth;
+    // Rows of the noise, one beam uses several
+    const float row = float(seed % 97) * 8.0f;
+    auto* vertices = (BeamVertex*)tvbGen.data;
+    auto* indices = (uint16_t*)tibGen.data;
+    const uint32_t vertexOffs = trsVertCnt;
+    for (int i = 0; i < 4; ++i)
+    {
+        const float along = i < 2 ? -extent : len + extent;
+        const float across = i % 2 == 0 ? -extent : extent;
+        const vec2 pos = start + drawWidth * (along * dir + across * side);
+        vertices[trsVertCnt++] = BeamVertex{.x = pos.x,
+                                            .y = pos.y,
+                                            .rgba = colorABGR,
+                                            .along = along,
+                                            .across = across,
+                                            .length = len,
+                                            .seed = row,
+                                            .power = power,
+                                            .hit = hit ? 1.0f : 0.0f,
+                                            .extent = extent};
+    }
+    for (const int i : {0, 1, 2, 1, 3, 2})
+    {
+        indices[trsIndCnt++] = vertexOffs + i;
+    }
 }
 
 tim::Timepoint RenderEngine::getStartTime() const

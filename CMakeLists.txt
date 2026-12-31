@@ -223,6 +223,7 @@ target_include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/helper
     ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/networking
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core/client
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/client/render
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ecs-comp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core/game-objects/libraries
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core/obj-pool

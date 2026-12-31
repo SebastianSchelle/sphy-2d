@@ -784,11 +784,13 @@ void UserInterface::updateDebugInfoVisibility()
 
 bool UserInterface::isRmlDebuggerVisible() const
 {
-    return Rml::Debugger::IsVisible();
+    // Rml::Debugger::IsVisible() is only correct after the first update
+    return rmlDebuggerVisible;
 }
 
 void UserInterface::setRmlDebuggerVisible(bool visible)
 {
+    rmlDebuggerVisible = visible;
     Rml::Debugger::SetVisible(visible);
 }
 

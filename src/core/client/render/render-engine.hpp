@@ -10,6 +10,7 @@
 #include <magic_enum/magic_enum.hpp>
 #include <shader.hpp>
 #include <spine-integration.hpp>
+#include <star-parallax.hpp>
 #include <texture.hpp>
 #include <vertex-defines.hpp>
 #include <world-def.hpp>
@@ -291,6 +292,20 @@ class RenderEngine
                   float thickness,
                   float zIndex = 0.0f,
                   bgfx::ViewId viewId = 0);
+    /**
+     * Beam of light. It is drawn over ships and asteroids.
+     *
+     * @param colorABGR  alpha is the brightness
+     * @param width      visible width [m], the glow around it is wider
+     * @param hit        the end is at an object, not in empty space
+     * @param seed       number of the beam, for different irregularities
+     */
+    void drawBeam(const glm::vec2& start,
+                  const glm::vec2& end,
+                  uint32_t colorABGR,
+                  float width,
+                  bool hit,
+                  uint32_t seed);
     void drawFullScreenTriangles(bgfx::ViewId viewId,
                                  ShaderHandle shaderHandle);
     void drawBlueprintGridBackground(bgfx::ViewId viewId,
@@ -366,6 +381,7 @@ class RenderEngine
     bgfx::UniformHandle u_atlasDbgView = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_atlasPos = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_time = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle u_starOffset = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_grid = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_transform = BGFX_INVALID_HANDLE;
 
@@ -373,6 +389,7 @@ class RenderEngine
     ShaderHandle shaderHandleRml = ShaderHandle::Invalid();
     ShaderHandle shaderHandleShapes = ShaderHandle::Invalid();
     ShaderHandle shaderHandleTexRect = ShaderHandle::Invalid();
+    ShaderHandle shaderHandleBeam = ShaderHandle::Invalid();
     TextureHandle textureHandleFallback = TextureHandle::Invalid();
 
     tim::Timepoint startTime;
@@ -422,6 +439,7 @@ class RenderEngine
     int32_t sectorOffsetY = 0;
     int32_t activeSectorX = 0;
     int32_t activeSectorY = 0;
+    StarParallax starParallax;
 
     bgfx::InstanceDataBuffer idbTex;
     size_t maxTexPerDrawCall = 1024;

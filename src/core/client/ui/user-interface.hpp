@@ -188,6 +188,7 @@ class UserInterface
     con::ItemLib<Rml::ElementDocument*> rmlDocLib;
     Rml::Context* rmlContext;
     float uiScale = 1.0f;
+    bool rmlDebuggerVisible = false;
     ecs::PtrHandle* ptrHandle;
 
     bool mouseOverUi;

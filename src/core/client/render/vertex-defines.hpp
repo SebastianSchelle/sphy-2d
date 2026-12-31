@@ -110,6 +110,30 @@ struct PosColorShapeVertex
     static bgfx::VertexLayout ms_decl;
 };
 
+/** Lengths are in beam widths, see shader/beam */
+struct BeamVertex
+{
+    float x, y;           // world
+    uint32_t rgba;        // alpha is not used, see power
+    float along, across;  // position relative to the start of the beam
+    float length;
+    float seed;    // each beam has other irregularities
+    float power;   // amount of light
+    float hit;     // 1: ends at an object, 0: in empty space
+    float extent;  // distance from the beam to the border of the drawn area
+
+    static void init()
+    {
+        ms_decl.begin()
+            .add(bgfx::Attrib::Position, 2, bgfx::AttribType::Float)
+            .add(bgfx::Attrib::Color0, 4, bgfx::AttribType::Uint8, true)
+            .add(bgfx::Attrib::TexCoord0, 4, bgfx::AttribType::Float)
+            .add(bgfx::Attrib::TexCoord1, 3, bgfx::AttribType::Float)
+            .end();
+    };
+
+    static bgfx::VertexLayout ms_decl;
+};
 
 }  // namespace gfx
 
