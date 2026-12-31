@@ -125,10 +125,16 @@ class UserInterface
                  const Rml::VariantList& args);
     void toggleChat();
     void toggleDebug();
-    bool isDebugOpen() const
+    /** True if the debug panel or the debug info widget is displayed */
+    bool needsDebugValues() const
     {
-        return debugOpen;
+        return debugOpen || dmIf.debug.data.info.checked;
     }
+    void setDebugValues(DebugValues&& values);
+    /** Shows or hides the info widget as selected in the debug panel */
+    void updateDebugInfoVisibility();
+    bool isRmlDebuggerVisible() const;
+    void setRmlDebuggerVisible(bool visible);
     bool isMenuOpen() const
     {
         return menuStack.isOpen();

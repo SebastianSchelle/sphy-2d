@@ -185,7 +185,6 @@ bool MainWindow::initPre()
         return false;
     }
 
-    setupDataModelDebug();
     setupDataModelMenu();
     model.setupDataModelConnecting();
     moddingTools.setupDataModel(userInterface);
@@ -351,7 +350,6 @@ void MainWindow::winLoop()
 
         const bool mouseOverUi =
             userInterface.processMouseMove(mouseState.mousePos, 0);
-        debugData.inputData.ptrOverUi = mouseOverUi;
         bool mouseWheelInteract =
             userInterface.processMouseWheel(mouseState.mz, 0);
 
@@ -385,10 +383,9 @@ void MainWindow::winLoop()
         renderEngine.updateWorldView(dt);
         updateClientViewRect();
 
-        if (userInterface.isDebugOpen())
+        if (userInterface.needsDebugValues())
         {
-            updateDebugDataModel(dt, mouseOverUi);
-            rmlModelDebug.DirtyAllVariables();
+            updateDebugValues(dt, mouseOverUi);
         }
 
         userInterface.update();
@@ -1035,262 +1032,134 @@ Rml::Input::KeyIdentifier MainWindow::glfwToRmlKey(int key)
     return KI_UNKNOWN;
 }
 
-void MainWindow::updateDebugDataModel(float deltaTimeSec, bool ptrOverUi)
+void MainWindow::setDebugOverlays(dbgdraw::Overlays overlays)
 {
-    debugData.viewData.frameMs = deltaTimeSec * 1000.f;
-    debugData.viewData.fpsSmoothed = filteredFps;
-    debugData.viewData.zoom = renderEngine.getWorldZoom();
-    debugData.viewData.camX = renderEngine.getWorldCameraPosition().x;
-    debugData.viewData.camY = renderEngine.getWorldCameraPosition().y;
-    debugData.viewData.winW = wInfo.size.x;
-    debugData.viewData.winH = wInfo.size.y;
-    debugData.inputData.ptrOverUi = ptrOverUi;
-    debugData.inputData.ptrScreenX = mouseState.mousePos.x;
-    debugData.inputData.ptrScreenY = mouseState.mousePos.y;
-    debugData.inputData.ptrSectorX = mouseState.mouseCoords.pos.x;
-    debugData.inputData.ptrSectorY = mouseState.mouseCoords.pos.y;
-    debugData.inputData.ptrSectorPosX = mouseState.mouseCoords.sectorPos.x;
-    debugData.inputData.ptrSectorPosY = mouseState.mouseCoords.sectorPos.y;
-    debugData.gameData.gameState = magic_enum::enum_name(model.getGameState());
-    debugData.gameData.viewMode =
-        magic_enum::enum_name(renderEngine.getViewMode());
-    debugData.connectionData.serverLatency =
-        model.getTimeSyncData().serverLatency / 1.0e6f;
-    debugData.connectionData.serverTimeOffset =
-        model.getTimeSyncData().serverOffset / 1.0e6f;
-    const auto& overlayData = debugData.overlayData;
-    dbgdraw::Overlays overlays = dbgdraw::NoOverlays;
-    overlays |= overlayData.enableAabbTree ? dbgdraw::BroadphaseTree : 0;
-    overlays |= overlayData.enableColliders ? dbgdraw::Colliders : 0;
-    overlays |= overlayData.enableSweepBoxes ? dbgdraw::SweepBoxes : 0;
-    overlays |= overlayData.enableCollPrediction ? dbgdraw::CollPrediction : 0;
-    overlays |= overlayData.enableTurretAngles ? dbgdraw::TurretAngles : 0;
     model.setOverlays(overlays);
-    debugData.viewData.sectorOffsetX = renderEngine.getSectorOffsetX();
-    debugData.viewData.sectorOffsetY = renderEngine.getSectorOffsetY();
-
-    auto& reg = model.getRegistry();
-    auto& go = debugData.selGameObject;
-    go.entityId = model.getSelectedEntity().index;
-    go.generation = model.getSelectedEntity().generation;
-    game_entity entity =
-        model.getClientRegistry()->enttFromServerId(model.getSelectedEntity());
-    go.hasTransform = false;
-    go.hasPhysicsBody = false;
-    go.hasPhyThrust = false;
-    go.hasSectorId = false;
-    go.sectorId = 0;
-    if (entity != entt::null && reg.valid(entity))
-    {
-        go.posX = go.posY = go.rot = 0.f;
-        go.mass = go.inertia = 0.f;
-        go.velX = go.velY = go.rotVel = 0.f;
-        go.thrustGlobalX = go.thrustGlobalY = go.thrustLocalX =
-            go.thrustLocalY = 0.f;
-        go.torque = go.maxTorque = go.maxRotVel = 0.f;
-        go.thrustMainMax = go.thrustManeuverMax = go.maxSpd = 0.f;
-        if (auto sectorIdComp = reg.try_get<ecs::SectorId>(entity))
-        {
-            go.hasSectorId = true;
-            go.sectorId = sectorIdComp->id;
-        }
-        if (auto transform = reg.try_get<ecs::Transform>(entity))
-        {
-            go.hasTransform = true;
-            go.posX = transform->pos.x;
-            go.posY = transform->pos.y;
-            go.rot = transform->rot;
-        }
-        if (auto physicsBody = reg.try_get<ecs::PhysicsBody>(entity))
-        {
-            go.hasPhysicsBody = true;
-            go.mass = physicsBody->mass;
-            go.inertia = physicsBody->inertia;
-            go.velX = physicsBody->vel.x;
-            go.velY = physicsBody->vel.y;
-            go.rotVel = physicsBody->rotVel;
-        }
-        if (auto phyThrust = reg.try_get<ecs::PhyThrust>(entity))
-        {
-            go.hasPhyThrust = true;
-            go.thrustGlobalX = phyThrust->thrustGlobal.x;
-            go.thrustGlobalY = phyThrust->thrustGlobal.y;
-            go.thrustLocalX = phyThrust->thrustLocal.x;
-            go.thrustLocalY = phyThrust->thrustLocal.y;
-            go.torque = phyThrust->torque;
-            go.maxTorque = phyThrust->maxTorque;
-            go.maxRotVel = phyThrust->maxRotVel;
-            go.thrustMainMax = phyThrust->thrustMainMax;
-            go.thrustManeuverMax = phyThrust->thrustManeuverMax;
-            go.maxSpd = phyThrust->maxSpd;
-        }
-        if (auto moveCtrl = reg.try_get<ecs::MoveCtrl>(entity))
-        {
-            go.hasMoveCtrl = true;
-            go.moveCtrlActive = false;
-            go.spPosX = moveCtrl->spPos.sectorPos.x;
-            go.spPosY = moveCtrl->spPos.sectorPos.y;
-            go.spPosSecX = moveCtrl->spPos.pos.x;
-            go.spPosSecY = moveCtrl->spPos.pos.y;
-            go.spRot = moveCtrl->spRot;
-            go.moveCtrlFaceDirMode = magic_enum::enum_name(moveCtrl->turnMode);
-            go.lookAtX = moveCtrl->lookAt.x;
-            go.lookAtY = moveCtrl->lookAt.y;
-        }
-    }
-    else
-    {
-        go.hasSectorId = false;
-        go.sectorId = 0;
-        go.posX = go.posY = go.rot = 0.f;
-        go.mass = go.inertia = 0.f;
-        go.velX = go.velY = go.rotVel = 0.f;
-        go.thrustGlobalX = go.thrustGlobalY = go.thrustLocalX =
-            go.thrustLocalY = 0.f;
-        go.torque = go.maxTorque = go.maxRotVel = 0.f;
-        go.thrustMainMax = go.thrustManeuverMax = go.maxSpd = 0.f;
-        go.hasMoveCtrl = false;
-        go.moveCtrlActive = false;
-        go.moveCtrlFaceDirMode = "None";
-        go.spPosSecX = 0;
-        go.spPosSecY = 0;
-        go.spPosX = 0.f;
-        go.spPosY = 0.f;
-        go.lookAtX = 0.f;
-        go.lookAtY = 0.f;
-    }
 }
 
-void MainWindow::setupDataModelDebug()
+void MainWindow::updateDebugValues(float deltaTimeSec, bool ptrOverUi)
 {
-    auto debugConstructor = userInterface.getDataModel("debug");
-    if (debugConstructor)
-    {
-        if (auto md_handle =
-                debugConstructor.RegisterStruct<UiDebugGameObject>())
-        {
-            md_handle.RegisterMember("entityId", &UiDebugGameObject::entityId);
-            md_handle.RegisterMember("generation",
-                                     &UiDebugGameObject::generation);
-            md_handle.RegisterMember("hasSectorId",
-                                     &UiDebugGameObject::hasSectorId);
-            md_handle.RegisterMember("sectorId", &UiDebugGameObject::sectorId);
-            md_handle.RegisterMember("hasTransform",
-                                     &UiDebugGameObject::hasTransform);
-            md_handle.RegisterMember("posX", &UiDebugGameObject::posX);
-            md_handle.RegisterMember("posY", &UiDebugGameObject::posY);
-            md_handle.RegisterMember("rot", &UiDebugGameObject::rot);
-            md_handle.RegisterMember("hasPhysicsBody",
-                                     &UiDebugGameObject::hasPhysicsBody);
-            md_handle.RegisterMember("mass", &UiDebugGameObject::mass);
-            md_handle.RegisterMember("inertia", &UiDebugGameObject::inertia);
-            md_handle.RegisterMember("velX", &UiDebugGameObject::velX);
-            md_handle.RegisterMember("velY", &UiDebugGameObject::velY);
-            md_handle.RegisterMember("rotVel", &UiDebugGameObject::rotVel);
-            md_handle.RegisterMember("hasPhyThrust",
-                                     &UiDebugGameObject::hasPhyThrust);
-            md_handle.RegisterMember("thrustGlobalX",
-                                     &UiDebugGameObject::thrustGlobalX);
-            md_handle.RegisterMember("thrustGlobalY",
-                                     &UiDebugGameObject::thrustGlobalY);
-            md_handle.RegisterMember("thrustLocalX",
-                                     &UiDebugGameObject::thrustLocalX);
-            md_handle.RegisterMember("thrustLocalY",
-                                     &UiDebugGameObject::thrustLocalY);
-            md_handle.RegisterMember("torque", &UiDebugGameObject::torque);
-            md_handle.RegisterMember("maxTorque",
-                                     &UiDebugGameObject::maxTorque);
-            md_handle.RegisterMember("maxRotVel",
-                                     &UiDebugGameObject::maxRotVel);
-            md_handle.RegisterMember("thrustMainMax",
-                                     &UiDebugGameObject::thrustMainMax);
-            md_handle.RegisterMember("thrustManeuverMax",
-                                     &UiDebugGameObject::thrustManeuverMax);
-            md_handle.RegisterMember("maxSpd", &UiDebugGameObject::maxSpd);
-            md_handle.RegisterMember("hasMoveCtrl",
-                                     &UiDebugGameObject::hasMoveCtrl);
-            md_handle.RegisterMember("moveCtrlActive",
-                                     &UiDebugGameObject::moveCtrlActive);
-            md_handle.RegisterMember("spPosX", &UiDebugGameObject::spPosX);
-            md_handle.RegisterMember("spPosY", &UiDebugGameObject::spPosY);
-            md_handle.RegisterMember("spPosSecX",
-                                     &UiDebugGameObject::spPosSecX);
-            md_handle.RegisterMember("spPosSecY",
-                                     &UiDebugGameObject::spPosSecY);
-            md_handle.RegisterMember("spRot", &UiDebugGameObject::spRot);
-            md_handle.RegisterMember("moveCtrlFaceDirMode",
-                                     &UiDebugGameObject::moveCtrlFaceDirMode);
-            md_handle.RegisterMember("lookAtX", &UiDebugGameObject::lookAtX);
-            md_handle.RegisterMember("lookAtY", &UiDebugGameObject::lookAtY);
-        }
-        debugConstructor.Bind("selGameObject", &debugData.selGameObject);
+    const auto num = [](float value) { return fmt::format("{:.2f}", value); };
+    const auto position = [](const vec2& pos)
+    { return fmt::format("{:.1f} / {:.1f}", pos.x, pos.y); };
 
-        if (auto md_handle = debugConstructor.RegisterStruct<UiDbgInputData>())
-        {
-            md_handle.RegisterMember("ptrScreenX", &UiDbgInputData::ptrScreenX);
-            md_handle.RegisterMember("ptrScreenY", &UiDbgInputData::ptrScreenY);
-            md_handle.RegisterMember("ptrOverUi", &UiDbgInputData::ptrOverUi);
-            md_handle.RegisterMember("ptrSectorX", &UiDbgInputData::ptrSectorX);
-            md_handle.RegisterMember("ptrSectorY", &UiDbgInputData::ptrSectorY);
-            md_handle.RegisterMember("ptrSectorPosX",
-                                     &UiDbgInputData::ptrSectorPosX);
-            md_handle.RegisterMember("ptrSectorPosY",
-                                     &UiDbgInputData::ptrSectorPosY);
-        }
-        debugConstructor.Bind("inputData", &debugData.inputData);
+    const string fps = fmt::format("{:.0f}", filteredFps);
+    const string frameTime = fmt::format("{:.1f} ms", deltaTimeSec * 1000.0f);
+    const string gameState(magic_enum::enum_name(model.getGameState()));
+    const string viewMode(magic_enum::enum_name(renderEngine.getViewMode()));
+    const string zoom = fmt::format("{:.3f}", renderEngine.getWorldZoom());
+    const auto& timeSync = model.getTimeSyncData();
+    const string latency =
+        fmt::format("{:.1f} ms", timeSync.serverLatency / 1.0e6f);
+    const auto& pointer = mouseState.mouseCoords;
+    const string pointerSector =
+        fmt::format("{} / {}", pointer.pos.x, pointer.pos.y);
+    const string pointerPos = position(pointer.sectorPos);
+    const vec2 camera = renderEngine.getWorldCameraPosition();
 
-        if (auto md_handle = debugConstructor.RegisterStruct<UiDbgViewData>())
-        {
-            md_handle.RegisterMember("winW", &UiDbgViewData::winW);
-            md_handle.RegisterMember("winH", &UiDbgViewData::winH);
-            md_handle.RegisterMember("fpsSmoothed",
-                                     &UiDbgViewData::fpsSmoothed);
-            md_handle.RegisterMember("frameMs", &UiDbgViewData::frameMs);
-            md_handle.RegisterMember("zoom", &UiDbgViewData::zoom);
-            md_handle.RegisterMember("camX", &UiDbgViewData::camX);
-            md_handle.RegisterMember("camY", &UiDbgViewData::camY);
-            md_handle.RegisterMember("sectorOffsetX",
-                                     &UiDbgViewData::sectorOffsetX);
-            md_handle.RegisterMember("sectorOffsetY",
-                                     &UiDbgViewData::sectorOffsetY);
-        }
-        debugConstructor.Bind("viewData", &debugData.viewData);
-
-        if (auto md_handle =
-                debugConstructor.RegisterStruct<UiDbgConnectionData>())
-        {
-            md_handle.RegisterMember("serverLatency",
-                                     &UiDbgConnectionData::serverLatency);
-            md_handle.RegisterMember("serverTimeOffset",
-                                     &UiDbgConnectionData::serverTimeOffset);
-        }
-        debugConstructor.Bind("connectionData", &debugData.connectionData);
-
-        if (auto md_handle =
-                debugConstructor.RegisterStruct<UiDbgOverlayData>())
-        {
-            md_handle.RegisterMember("enableAabbTree",
-                                     &UiDbgOverlayData::enableAabbTree);
-            md_handle.RegisterMember("enableColliders",
-                                     &UiDbgOverlayData::enableColliders);
-            md_handle.RegisterMember("enableSweepBoxes",
-                                     &UiDbgOverlayData::enableSweepBoxes);
-            md_handle.RegisterMember("enableCollPrediction",
-                                     &UiDbgOverlayData::enableCollPrediction);
-            md_handle.RegisterMember("enableTurretAngles",
-                                     &UiDbgOverlayData::enableTurretAngles);
-        }
-        debugConstructor.Bind("overlayData", &debugData.overlayData);
-
-        if (auto md_handle = debugConstructor.RegisterStruct<UiDbgGameData>())
-        {
-            md_handle.RegisterMember("gameState", &UiDbgGameData::gameState);
-            md_handle.RegisterMember("viewMode", &UiDbgGameData::viewMode);
-        }
-        debugConstructor.Bind("gameData", &debugData.gameData);
-        rmlModelDebug = debugConstructor.GetModelHandle();
-    }
+    DebugValues values;
+    values.info = {{"FPS", fps},
+                   {"Frame", frameTime},
+                   {"Latency", latency},
+                   {"View", viewMode},
+                   {"Zoom", zoom},
+                   {"Sector", pointerSector},
+                   {"Pointer", pointerPos}};
+    values.object = describeSelectedObject();
+    values.input = {
+        {"Pointer",
+         {{"Screen",
+           fmt::format(
+               "{} / {}", mouseState.mousePos.x, mouseState.mousePos.y)},
+          {"Over UI", ptrOverUi ? "yes" : "no"},
+          {"Sector", pointerSector},
+          {"Sector position", pointerPos}}}};
+    values.view = {
+        {"Window",
+         {{"Size", fmt::format("{} x {}", wInfo.size.x, wInfo.size.y)}}},
+        {"Timing", {{"FPS (smoothed)", fps}, {"Frame", frameTime}}},
+        {"World camera",
+         {{"Zoom", zoom},
+          {"Position", position(camera)},
+          {"Sector offset",
+           fmt::format("{} / {}",
+                       renderEngine.getSectorOffsetX(),
+                       renderEngine.getSectorOffsetY())}}}};
+    values.game = {{"Client",
+                    {{"Version", version::VERSION_STRING},
+                     {"Game state", gameState},
+                     {"View mode", viewMode}}}};
+    values.connection = {
+        {"Timing",
+         {{"Latency", latency},
+          {"Time offset", num(timeSync.serverOffset / 1.0e6f) + " ms"}}}};
+    userInterface.setDebugValues(std::move(values));
 }
+
+vector<DebugSection> MainWindow::describeSelectedObject()
+{
+    const auto num = [](float value) { return fmt::format("{:.2f}", value); };
+    const auto vec = [](const vec2& value)
+    { return fmt::format("{:.2f} / {:.2f}", value.x, value.y); };
+
+    const ecs::EntityId id = model.getSelectedEntity();
+    auto& reg = model.getRegistry();
+    const game_entity entity = model.getClientRegistry()->enttFromServerId(id);
+    if (entity == entt::null || !reg.valid(entity))
+    {
+        return {{"Selection", {{"Entity", "none"}}}};
+    }
+
+    vector<DebugSection> sections = {
+        {"Selection",
+         {{"Entity", fmt::format("{}", id.index)},
+          {"Generation", fmt::format("{}", id.generation)}}}};
+    if (const auto* sector = reg.try_get<ecs::SectorId>(entity))
+    {
+        sections[0].rows.push_back(
+            {"Sector id", fmt::format("{}", sector->id)});
+    }
+    if (const auto* transform = reg.try_get<ecs::Transform>(entity))
+    {
+        sections.push_back({"Transform",
+                            {{"Position", vec(transform->pos)},
+                             {"Rotation", num(transform->rot)}}});
+    }
+    if (const auto* body = reg.try_get<ecs::PhysicsBody>(entity))
+    {
+        sections.push_back({"Physics body",
+                            {{"Mass", num(body->mass)},
+                             {"Inertia", num(body->inertia)},
+                             {"Velocity", vec(body->vel)},
+                             {"Rotation velocity", num(body->rotVel)}}});
+    }
+    if (const auto* thrust = reg.try_get<ecs::PhyThrust>(entity))
+    {
+        sections.push_back({"Thrust",
+                            {{"Global", vec(thrust->thrustGlobal)},
+                             {"Local", vec(thrust->thrustLocal)},
+                             {"Main max", num(thrust->thrustMainMax)},
+                             {"Maneuver max", num(thrust->thrustManeuverMax)},
+                             {"Torque", num(thrust->torque)},
+                             {"Torque max", num(thrust->maxTorque)},
+                             {"Speed max", num(thrust->maxSpd)},
+                             {"Rotation max", num(thrust->maxRotVel)}}});
+    }
+    if (const auto* move = reg.try_get<ecs::MoveCtrl>(entity))
+    {
+        sections.push_back(
+            {"Move control",
+             {{"Target sector",
+               fmt::format(
+                   "{} / {}", move->spPos.pos.x, move->spPos.pos.y)},
+              {"Target position", vec(move->spPos.sectorPos)},
+              {"Target rotation", num(move->spRot)},
+              {"Turn mode", string(magic_enum::enum_name(move->turnMode))},
+              {"Look at", vec(move->lookAt)}}});
+    }
+    return sections;
+}
+
 
 void MainWindow::disconnect()
 {

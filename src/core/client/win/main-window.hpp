@@ -90,102 +90,6 @@ struct WindowInfo
 //     bool inGame = false;
 // };
 
-struct UiDebugGameObject
-{
-    uint32_t entityId = 0;
-    uint16_t generation = 0;
-    bool hasSectorId = false;
-    uint32_t sectorId = 0;
-    bool hasTransform = false;
-    float posX = 0.0f;
-    float posY = 0.0f;
-    float rot = 0.0f;
-    bool hasPhysicsBody = false;
-    float mass = 0.0f;
-    float inertia = 0.0f;
-    float velX = 0.0f;
-    float velY = 0.0f;
-    float rotVel = 0.0f;
-    bool hasPhyThrust = false;
-    float thrustGlobalX = 0.0f;
-    float thrustGlobalY = 0.0f;
-    float thrustLocalX = 0.0f;
-    float thrustLocalY = 0.0f;
-    float torque = 0.0f;
-    float maxTorque = 0.0f;
-    float maxRotVel = 0.0f;
-    float thrustMainMax = 0.0f;
-    float thrustManeuverMax = 0.0f;
-    float maxSpd = 0.0f;
-    bool hasMoveCtrl = false;
-    bool moveCtrlActive = false;
-    float spPosX = 0.0f;
-    float spPosY = 0.0f;
-    uint32_t spPosSecX = 0;
-    uint32_t spPosSecY = 0;
-    float spRot = 0.0f;
-    std::string moveCtrlFaceDirMode = "None";
-    float lookAtX = 0.0f;
-    float lookAtY = 0.0f;
-};
-
-struct UiDbgInputData
-{
-    float ptrScreenX = 0.f;
-    float ptrScreenY = 0.f;
-    bool ptrOverUi = false;
-    uint32_t ptrSectorX = 0;
-    uint32_t ptrSectorY = 0;
-    float ptrSectorPosX = 0.f;
-    float ptrSectorPosY = 0.f;
-};
-
-struct UiDbgViewData
-{
-    int winW = 0;
-    int winH = 0;
-    float fpsSmoothed = 0.f;
-    float frameMs = 0.f;
-    float zoom = 0.f;
-    float camX = 0.f;
-    float camY = 0.f;
-    int32_t sectorOffsetX = 0;
-    int32_t sectorOffsetY = 0;
-};
-
-struct UiDbgGameData
-{
-    std::string clientVersion = version::VERSION_STRING;
-    std::string serverVersion = "Unknown";
-    std::string gameState = "Unknown";
-    std::string viewMode = "Unknown";
-};
-
-struct UiDbgConnectionData
-{
-    float serverLatency = 0.0f;
-    float serverTimeOffset = 0.0f;
-};
-
-struct UiDbgOverlayData
-{
-    bool enableAabbTree = false;
-    bool enableColliders = false;
-    bool enableSweepBoxes = false;
-    bool enableCollPrediction = false;
-    bool enableTurretAngles = false;
-};
-
-struct UiDebugData
-{
-    UiDebugGameObject selGameObject;
-    UiDbgInputData inputData;
-    UiDbgViewData viewData;
-    UiDbgGameData gameData;
-    UiDbgConnectionData connectionData;
-    UiDbgOverlayData overlayData;
-};
-
 class MainWindow
 {
   public:
@@ -203,6 +107,7 @@ class MainWindow
         const string& worldConf = "");
     /** Leaves the current game, if any, and starts the menu world */
     void gotoMainMenu();
+    void setDebugOverlays(dbgdraw::Overlays overlays);
     void shutdown();
     void shutdownLocalServer();
 
@@ -232,8 +137,8 @@ class MainWindow
     void loadingLoop();
     void processUiTasks();
     void drainUiTasksForShutdown();
-    void setupDataModelDebug();
-    void updateDebugDataModel(float deltaTimeSec, bool ptrOverUi);
+    void updateDebugValues(float deltaTimeSec, bool ptrOverUi);
+    vector<DebugSection> describeSelectedObject();
     void setupDataModelMenu();
 
     void onNewGame(Rml::DataModelHandle handle,
@@ -292,11 +197,9 @@ class MainWindow
     std::mutex uiTaskMutex;
     std::vector<std::function<void()>> uiTasks;
 
-    Rml::DataModelHandle rmlModelDebug;
     Rml::DataModelHandle rmlModelMenu;
     Rml::DataModelHandle rmlModelHud;
 
-    UiDebugData debugData;
 
     gfx::PanDirection panX = gfx::PanDirection::Stop;
     gfx::PanDirection panY = gfx::PanDirection::Stop;

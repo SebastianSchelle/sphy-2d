@@ -93,12 +93,9 @@ bool UserInterface::init(glm::ivec2 windowSize)
     dmIf.init(rmlContext);
 
     // Init Rml debugger
-    if (CFG_BOOL(config, 0.0f, "debug", "rml-dbg"))
-    {
-        Rml::Debugger::Initialise(rmlContext);
-        Rml::Debugger::SetContext(rmlContext);
-        Rml::Debugger::SetVisible(true);
-    }
+    // Always available, can be switched on in the debug panel
+    Rml::Debugger::Initialise(rmlContext);
+    setRmlDebuggerVisible(CFG_BOOL(config, 0.0f, "debug", "rml-dbg"));
     // Load default font
     if (!Rml::LoadFontFace("modules/engine/assets/ui/Roboto-Regular.ttf"))
     {
@@ -464,6 +461,8 @@ void UserInterface::hideAllDocuments()
     debugOpen = false;
     tabListStrategicOpen = false;
     tabListMap = false;
+    // Independent of the view
+    updateDebugInfoVisibility();
 }
 
 UiDocHandle UserInterface::getDocumentHandle(const std::string& name)
@@ -758,6 +757,38 @@ void UserInterface::toggleDebug()
         showDocument(rmlDocLib.getHandle("debug"));
         debugOpen = true;
     }
+}
+
+void UserInterface::setDebugValues(DebugValues&& values)
+{
+    dmIf.debug.data.values = std::move(values);
+    dmIf.hDebug.DirtyVariable("win");
+}
+
+void UserInterface::updateDebugInfoVisibility()
+{
+    if (Rml::ElementDocument* doc = getDocument("debug-info"))
+    {
+        if (dmIf.debug.data.info.checked)
+        {
+            // Must not take the focus from other windows
+            doc->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
+        }
+        else
+        {
+            doc->Hide();
+        }
+    }
+}
+
+bool UserInterface::isRmlDebuggerVisible() const
+{
+    return Rml::Debugger::IsVisible();
+}
+
+void UserInterface::setRmlDebuggerVisible(bool visible)
+{
+    Rml::Debugger::SetVisible(visible);
 }
 
 void UserInterface::scrollChatToBottom()

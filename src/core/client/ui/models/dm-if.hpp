@@ -5,6 +5,7 @@
 #include "RmlUi/Core/Core.h"
 #include "RmlUi/Core/DataModelHandle.h"
 #include "ptr-handle.hpp"
+#include <dm-debug.hpp>
 #include <dm-general.hpp>
 #include <dm-window.hpp>
 
@@ -30,11 +31,13 @@ class DmIf
     DmWindow<DmMenu> menu;
     DmWindow<DmTips> tips;
     DmWindow<DmInteract> interact;
+    DmWindow<DmDebug> debug;
     // DmWindow<DmLoadGame> loadGame;
     // Rml models
     Rml::DataModelHandle hMenu;
     Rml::DataModelHandle hTips;
     Rml::DataModelHandle hInteract;
+    Rml::DataModelHandle hDebug;
     // Rml::DataModelHandle hLoadGame;
 
   private:
@@ -49,6 +52,7 @@ class DmIf
     void startScenario(const vector<string>& args);
     void setupTips();
     void setupInteract();
+    void setupDebug();
     // void setupLoadGame();
 };
 

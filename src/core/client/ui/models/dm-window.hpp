@@ -18,10 +18,10 @@ template <class T> struct DmWindow : public DataModel
 
     static void RegisterType(Rml::DataModelConstructor& constructor)
     {
-        T::RegisterType(constructor);
         widget::Button::RegisterType(constructor);
         widget::Checkbox::RegisterType(constructor);
         widget::RadioButtons<int>::RegisterType(constructor);
+        T::RegisterType(constructor);
 
         if (auto handle = constructor.RegisterStruct<DmWindow>())
         {

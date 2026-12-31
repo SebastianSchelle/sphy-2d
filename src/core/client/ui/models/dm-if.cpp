@@ -16,6 +16,7 @@ void DmIf::setupDataModels()
     setupMenu();
     setupTips();
     setupInteract();
+    setupDebug();
     // setupLoadGame();
 }
 
@@ -201,6 +202,35 @@ void DmIf::setupInteract()
                 ui->interactTrigger(std::stoul(args[0]));
             }
         });
+}
+
+void DmIf::setupDebug()
+{
+    auto constDebug = ui->getDataModel("debug");
+    DmWindow<DmDebug>::RegisterType(constDebug);
+    debug = DmWindow<DmDebug>{
+        .title = "[debug.title]", .movable = true, .closable = true};
+    debug.data.rmlDebugger.checked = ui->isRmlDebuggerVisible();
+    hDebug = constDebug.GetModelHandle();
+    debug.setup(
+        constDebug, hDebug, {.onClose = [this]() { ui->toggleDebug(); }});
+
+    auto& events = debug.eventListener;
+    events.createOnchange(debug.data.info,
+                          [this]() { ui->updateDebugInfoVisibility(); });
+    events.createOnchange(
+        debug.data.rmlDebugger,
+        [this]()
+        { ui->setRmlDebuggerVisible(debug.data.rmlDebugger.checked); });
+    for (auto& toggle : debug.data.overlays)
+    {
+        events.createOnchange(toggle.checkbox,
+                              [this]()
+                              {
+                                  ptrHandle->mainWin->setDebugOverlays(
+                                      debug.data.getOverlays());
+                              });
+    }
 }
 
 // void DmIf::setupLoadGame()
