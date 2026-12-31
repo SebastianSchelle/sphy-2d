@@ -1,0 +1,107 @@
+#include <gtest/gtest.h>
+#include <world-setup.hpp>
+
+using sphys::Placement;
+using sphys::ShipSetup;
+using sphys::WorldSetup;
+
+static WorldSetup parse(const char* yaml)
+{
+    return WorldSetup::fromYaml(YAML::Load(yaml));
+}
+
+TEST(WorldSetup, WithoutSetup)
+{
+    const auto setup = parse("{type: Test, populate: {ships: 10}}");
+    EXPECT_FALSE(setup.hasObjects());
+    EXPECT_TRUE(setup.factions.empty());
+}
+
+TEST(WorldSetup, AllObjectTypes)
+{
+    const auto setup = parse(R"(
+factions:
+  - {id: Chads, name: Space Chads}
+player: {name: Pilot, faction: Chads}
+spawn:
+  ships:
+    - recipe: Mining Bee
+      player: true
+      pos: [1, -2]
+      rot: 90
+      turrets: off
+      cargo: {Iron Ore: 100}
+    - recipe: War Mosquito
+      sector: [1, 0]
+      task: patrol
+      waypoints: [[3, 4], {sector: [0, 1], pos: [5, 6]}]
+  asteroids:
+    - {type: Small Asteroid 1, count: 3, vel: [7, 8], rot-vel: 180}
+  items:
+    - {item: Iron Ore, quantity: 5, rot: random}
+)");
+    EXPECT_EQ(setup.player.faction, "Chads");
+    ASSERT_EQ(setup.factions.size(), 1);
+    EXPECT_EQ(setup.factions[0].name, "Space Chads");
+
+    ASSERT_EQ(setup.ships.size(), 2);
+    const auto& player = setup.ships[0];
+    EXPECT_TRUE(player.player);
+    EXPECT_FALSE(player.turretsActive);
+    EXPECT_EQ(player.place.pos, vec2(1.0f, -2.0f));
+    EXPECT_NEAR(player.place.rot, M_PI_2, 1e-5);
+    ASSERT_EQ(player.cargo.size(), 1);
+    EXPECT_EQ(player.cargo[0].first, "Iron Ore");
+    EXPECT_EQ(player.cargo[0].second, 100);
+
+    const auto& patrol = setup.ships[1];
+    EXPECT_EQ(patrol.task, ShipSetup::Task::Patrol);
+    ASSERT_EQ(patrol.waypoints.size(), 2);
+    // The short form uses the sector of the ship
+    EXPECT_EQ(patrol.waypoints[0].pos.x, 1);
+    EXPECT_EQ(patrol.waypoints[0].sectorPos, vec2(3.0f, 4.0f));
+    EXPECT_EQ(patrol.waypoints[1].pos.y, 1);
+
+    ASSERT_EQ(setup.asteroids.size(), 1);
+    EXPECT_EQ(setup.asteroids[0].place.count, 3);
+    EXPECT_NEAR(setup.asteroids[0].rotVel, M_PI, 1e-5);
+    ASSERT_EQ(setup.items.size(), 1);
+    EXPECT_TRUE(setup.items[0].place.randomRot);
+}
+
+TEST(WorldSetup, RejectsInvalidSetups)
+{
+    for (const char* yaml : {
+             "{spawn: {ship: []}}",
+             "{spawn: {ships: [{recipie: Bee}]}}",
+             "{spawn: {ships: [{pos: [1]}]}}",
+             "{spawn: {ships: [{pos: [a, b]}]}}",
+             "{spawn: {ships: [{count: many}]}}",
+             "{spawn: {ships: [{task: dance}]}}",
+             "{spawn: {ships: [{task: patrol}]}}",
+             "{spawn: {ships: [{waypoints: [[1, 2]]}]}}",
+             "{spawn: {ships: [{player: true}, {player: true}]}}",
+             "{spawn: {ships: [{player: true, count: 2}]}}",
+             "{spawn: {items: [{quantity: 2}]}}",
+             "{factions: [{name: Chads}]}",
+         })
+    {
+        EXPECT_THROW(parse(yaml), std::runtime_error) << yaml;
+    }
+}
+
+TEST(WorldSetup, Placement)
+{
+    misc::RandGen rand(1);
+    const Placement line{.pos = {10.0f, 0.0f}, .count = 3, .step = {5.0f, 1.0f}};
+    EXPECT_EQ(line.getPos(2, rand), vec2(20.0f, 2.0f));
+
+    const Placement ring{.pos = {10.0f, 0.0f}, .count = 4, .ring = 50.0f};
+    const Placement spread{.pos = {10.0f, 0.0f}, .count = 4, .spread = 50.0f};
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        EXPECT_NEAR(glm::distance(ring.getPos(i, rand), ring.pos), 50, 1e-3);
+        EXPECT_LE(glm::distance(spread.getPos(i, rand), spread.pos), 50.01f);
+    }
+    EXPECT_GT(glm::distance(ring.getPos(0, rand), ring.getPos(1, rand)), 70);
+}

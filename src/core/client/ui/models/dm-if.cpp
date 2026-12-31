@@ -42,6 +42,25 @@ void DmIf::postInit()
              }
          }});
     ui->addPageEvents("menu-load-game", evLoadGame);
+
+    evScenarios = PageEventListener(
+        {.onShow = [this]()
+         {
+             auto& scenarios = menu.data.scenarios;
+             scenarios.clear();
+             for (const auto& scenario :
+                  ptrHandle->saveManager->listScenarios())
+             {
+                 scenarios.push_back(
+                     {.button = {.id = "scenario",
+                                 .args = std::to_string(scenarios.size()),
+                                 .label = scenario.name},
+                      .description = scenario.description,
+                      .path = scenario.path});
+             }
+             hMenu.DirtyAllVariables();
+         }});
+    ui->addPageEvents("menu-test-scenarios", evScenarios);
 }
 
 void DmIf::setupMenu()
@@ -63,7 +82,7 @@ void DmIf::setupMenu()
                     .label = "[btn.mainmenu]",
                     .tooltip = "btn.mainmenu.tooltip"},
                    [this](const vector<string>& args)
-                   { ptrHandle->mainWin->shutdown(); });
+                   { ptrHandle->mainWin->gotoMainMenu(); });
     menu.addButton(constMenu,
                    {.id = "btnOptions",
                     .label = "[btn.options]",
@@ -101,10 +120,20 @@ void DmIf::setupMenu()
                     .tooltip = "btn.loadgame.tooltip"},
                    [this](const vector<string>& args)
                    { ui->menuPush("menu-load-game", "[btn.loadgame]"); });
+    menu.addButton(
+        constMenu,
+        {.id = "btnTestScenarios",
+         .label = "[btn.testscenarios]",
+         .tooltip = "btn.testscenarios.tooltip"},
+        [this](const vector<string>& args)
+        { ui->menuPush("menu-test-scenarios", "[btn.testscenarios]"); });
     // todo: script hook (modding) for registering menu elements in the data
     // model
     menu.setup(constMenu, hMenu, {.onClose = [this]() { ui->menuHide(); }});
 
+    menu.eventListener.registerOnclickFun("scenario",
+                                          [this](const vector<string>& args)
+                                          { startScenario(args); });
     menu.eventListener.registerOnclickFun(
         "loadgame",
         [this](const vector<string>& args)
@@ -125,6 +154,22 @@ void DmIf::setupMenu()
                 }
             }
         });
+}
+
+void DmIf::startScenario(const vector<string>& args)
+{
+    int idx = -1;
+    if (args.empty() || !tryParseInt(args[0], idx) || idx < 0
+        || idx >= (int)menu.data.scenarios.size())
+    {
+        return;
+    }
+    const string path = menu.data.scenarios[idx].path;
+    LG_I("Start test scenario {}", path);
+    ptrHandle->mainWin->startLocalGame(
+        ptrHandle->saveManager->getScenarioServerDir(),
+        sphyc::AfterConnectState::Game,
+        path);
 }
 
 void DmIf::setupTips()

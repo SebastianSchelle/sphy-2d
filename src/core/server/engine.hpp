@@ -6,11 +6,13 @@
 #include "debug-stream.hpp"
 #include "ecs.hpp"
 #include "entity-spawner.hpp"
+#include "event-dispatcher.hpp"
 #include "lib-modules.hpp"
 #include "lib-projectile.hpp"
 #include "registry-mapping.hpp"
 #include "std-inc.hpp"
 #include "systems.hpp"
+#include "world-setup.hpp"
 #include "world-def.hpp"
 #include <asset-factory.hpp>
 #include <atomic>
@@ -146,6 +148,17 @@ class Engine
         std::function<void(bitsery::Serializer<OutputAdapter>& ser,
                            T&,
                            typename con::FreeVec<T>::Handle handle)> serClb);
+    template <class T>
+    void sendOpoolChanges(
+        def::ClientInfo* client,
+        world::Sector* sector,
+        opool::ObjectPool<T>& pool,
+        long frametime,
+        uint16_t cmdId,
+        size_t junkSize,
+        std::function<void(bitsery::Serializer<OutputAdapter>& ser,
+                           T&,
+                           typename con::FreeVec<T>::Handle handle)> serClb);
     void runConnectedClientWorkSequencers();
     void handleTcpDisconnect(net::TcpConnection* conn,
                              def::ClientInfoHandle disconnectedHandle);
@@ -157,8 +170,20 @@ class Engine
                            entt::entity entity,
                            net::TcpConnection* conn);
     void populateWorld();
-    void populateMenuWorld();
-    void populateTestWorld();
+    void populateFactions();
+    /** Spawns the exactly defined objects, returns the ship of the player */
+    ecs::EntityId populateFromSetup();
+    /** Returns the first ship if needPlayerShip is set */
+    ecs::EntityId populateRandom(bool needPlayerShip,
+                                 dipl::FactionHandle playerFaction);
+    ecs::EntityId spawnSetupShip(const ShipSetup& ship, uint32_t idx);
+    void spawnSetupAsteroid(const AsteroidSetup& asteroid, uint32_t idx);
+    void spawnSetupItem(const ItemSetup& item, uint32_t idx);
+    dipl::FactionHandle getFactionHandle(const string& id) const;
+    world::Sector* getSetupSector(const def::SectorPos& pos);
+    void setDefaultTask(world::Sector* sector,
+                        ecs::EntityId entityId,
+                        const ai::taskdata::TaskData& task);
     void handleThirdPersonControl(def::ClientInfo* clientInfo,
                                   net::TcpConnection* conn);
     void markPlayerSectors();
@@ -168,10 +193,9 @@ class Engine
     forActiveClients(std::function<void(def::ClientInfo* clientInfo)> callback);
 
     void clientUpd(long frameTime);
-    void clientUpdRealtimeNewOpoolObjs(def::ClientInfo* clientInfo,
-                                       long frametime);
-    void clientUpdRealtimeDestroyedOpoolObjs(def::ClientInfo* clientInfo,
-                                             long frametime);
+    /** Exact first and last sample of objects created or destroyed this tick */
+    void clientUpdRealtimeChangedOpoolObjs(def::ClientInfo* clientInfo,
+                                           long frametime);
     void clientUpdRealtimeAddObjectdata(prot::MsgComposer& mc,
                                         entt::registry* reg,
                                         world::Sector* sector,
@@ -209,7 +233,8 @@ class Engine
     vector<entt::entity> globalEntities;
     ecs::PtrHandle* ptrHandle;
     cmd::CommandManager commandManager;
-    SaveType saveType;
+    SaveType saveType = SaveType::Normal;
+    WorldSetup worldSetup;
 
     vector<CompClientDump> slowDumpComponents;
     vector<CompActiveSectorUpdate> activeSectorUpdates;
@@ -221,6 +246,7 @@ class Engine
     long intRealtime;
     long intDebug;
     DebugStream debugStream;
+    EventDispatcher eventDispatcher;
 
     ecs::CollisionLayerMat collisionLayerMat;
 

@@ -92,6 +92,8 @@ class UserInterface
     void menuShow();
     void menuHide();
     void menuPush(const string& id, const string& title);
+    /** Some menu entries only exist while a game is running */
+    void setInGame(bool inGame);
     void tipsShow();
     void tipsHide();
     /** Opens the context menu at pos (screen px). No entries: no menu. */

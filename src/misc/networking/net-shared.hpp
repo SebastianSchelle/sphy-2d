@@ -69,6 +69,7 @@ struct TimeSync
     long t2;  // Client time at response received
     uint8_t cnt = 0;
     bool waiting = false;
+    bool synced = false;  // serverOffset and serverLatency are valid
     long latency[10];
     long offset[10];
     long serverOffset = 0;

@@ -17,6 +17,15 @@ struct SaveInfo
     tim::Duration playtime;
 };
 
+/** Predefined world for testing, see WorldSetup for the file format */
+struct ScenarioInfo
+{
+    string id;  // file name without extension
+    string name;
+    string description;
+    string path;
+};
+
 class SaveManager
 {
   public:
@@ -28,6 +37,17 @@ class SaveManager
 
     void listSaveInfos(std::vector<SaveInfo>& safes);
     bool getLastSaved(SaveInfo& lastSave);
+    /** Sorted by file name */
+    vector<ScenarioInfo> listScenarios() const;
+    string getScenarioDir() const
+    {
+        return options.bindir + "/data/test-scenarios";
+    }
+    /** Folder with the server configuration, used for all scenarios */
+    string getScenarioServerDir() const
+    {
+        return getScenarioDir() + "/server";
+    }
 
   private:
     sphy::CmdLinOptionsClient& options;

@@ -758,8 +758,7 @@ void MainWindow::loadingLoop()
             }
 
             initPost();
-            startLocalGame(options.bindir + "/data/menu-server",
-                           sphyc::AfterConnectState::Menu);
+            gotoMainMenu();
         }
         else
         {
@@ -770,10 +769,20 @@ void MainWindow::loadingLoop()
 }
 
 void MainWindow::startLocalGame(const string& path,
-                                sphyc::AfterConnectState after)
+                                sphyc::AfterConnectState after,
+                                const string& worldConf)
 {
-    startLocalServer(path);
+    userInterface.setInGame(after == sphyc::AfterConnectState::Game);
+    startLocalServer(path, worldConf);
     connectToServer(net::ConnectDataMenu, after);
+}
+
+void MainWindow::gotoMainMenu()
+{
+    userInterface.setupViewModeUi(gfx::GameViewMode::Menu);
+    userInterface.tipsShow();
+    startLocalGame(options.bindir + "/data/menu-server",
+                   sphyc::AfterConnectState::Menu);
 }
 
 void MainWindow::shutdownLocalServer()
@@ -786,11 +795,17 @@ void MainWindow::shutdownLocalServer()
     }
 }
 
-void MainWindow::startLocalServer(const string& savedir)
+void MainWindow::startLocalServer(const string& savedir,
+                                  const string& worldConf)
 {
     shutdownLocalServer();
     // todo: Abstract file names for apple and windows cross compatibility
-    localServerProc.Start(options.bindir + "/game-server", {"-s", savedir});
+    std::vector<std::string> args = {"-s", savedir};
+    if (!worldConf.empty())
+    {
+        args.insert(args.end(), {"-f", worldConf});
+    }
+    localServerProc.Start(options.bindir + "/game-server", args);
 }
 
 void MainWindow::setupMouseState()

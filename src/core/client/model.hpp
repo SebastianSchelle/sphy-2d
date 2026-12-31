@@ -15,6 +15,7 @@
 #include <client-registry.hpp>
 #include <control-def.hpp>
 #include <debug-overlay.hpp>
+#include <event-queue.hpp>
 #include <exchange-sequence.hpp>
 #include <net-shared.hpp>
 #include <obj-pool-client.hpp>
@@ -269,6 +270,10 @@ class Model
                            size_t dataEndPos);
     void handleEcsMap(bitsery::Deserializer<InputAdapter>& cmddes,
                       size_t dataEndPos);
+    void handleGameEvents(bitsery::Deserializer<InputAdapter>& cmddes,
+                          size_t dataEndPos);
+    void processEvent(const event::Event& ev);
+    void deleteOutdatedPoolObjects();
     void handleUpdGeneral(bitsery::Deserializer<InputAdapter>& cmddes,
                           size_t dataEndPos);
     void handleSendOpool(
@@ -369,10 +374,12 @@ class Model
 
     dbgdraw::Overlays overlays = dbgdraw::NoOverlays;
     DebugOverlay debugOverlay;
+    EventQueue eventQueue;
 
     long lastReqAllComponents;
     long lastFastCliServ;
     long lastTSync;
+    long lastPoolCleanup = 0;
 
     def::ThirdPersonControl thirdPersonControl;
     uint16_t intFastCliServ;

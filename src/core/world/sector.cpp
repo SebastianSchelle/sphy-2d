@@ -140,6 +140,10 @@ void Sector::update(float dt, ecs::PtrHandle* ptrHandle)
 {
     projectilePool.clearDestroyed();
     projectilePool.clearNew();
+    beamPool.clearDestroyed();
+    beamPool.clearNew();
+    itemPool.clearDestroyed();
+    itemPool.clearNew();
     broadphaseQueryEntities.clear();
     ptrHandle->systems->runSystems(this, dt, ptrHandle);
     destroyMarkedEntities(ptrHandle);

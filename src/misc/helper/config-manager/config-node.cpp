@@ -157,6 +157,11 @@ void ConfigBranch::addDefs(YAML::Node& node, const string& file)
             }
             children[branchName] = new ConfigLeaf(file, branchName, it->second);
         }
+        else if (it->second.IsSequence())
+        {
+            // Lists have no config path, they are read directly from the yaml
+            LG_D("Skip list {} in config {}", branchName, file);
+        }
         else
         {
             throw InvalidConfigItem(file, branchName);

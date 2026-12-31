@@ -509,7 +509,9 @@ void UserInterface::menuShow()
     }
     else
     {
-        menuStack.pushDocument("menu-root");
+        menuStack.pushDocument("menu-root", "[menu.title]");
+        dmIf.menu.title = menuStack.extra();
+        dmIf.hMenu.DirtyAllVariables();
     }
 }
 
@@ -522,6 +524,12 @@ void UserInterface::menuPush(const string& id, const string& title)
 {
     menuStack.pushDocument(id, title);
     dmIf.menu.title = menuStack.extra();
+    dmIf.hMenu.DirtyAllVariables();
+}
+
+void UserInterface::setInGame(bool inGame)
+{
+    dmIf.menu.data.inGame = inGame;
     dmIf.hMenu.DirtyAllVariables();
 }
 

@@ -10,6 +10,7 @@
 #include "sys-phy.hpp"
 #include "turret-def.hpp"
 #include <cmath>
+#include <event-dispatcher.hpp>
 #include <lib-collider.hpp>
 #include <mod-manager.hpp>
 #include <sys-specsys.hpp>
@@ -76,20 +77,78 @@ static inline void beamColliderAction(PtrHandle* ptrHandle,
     }
 }
 
+static inline EntityId getEntityId(world::Sector* sector, entt::entity entity)
+{
+    const auto* id =
+        sector->getRegistry()->getRegistry()->try_get<EntityId>(entity);
+    return id ? *id : EntityId::Invalid();
+}
+
+static inline void pushLocalEvent(PtrHandle* ptrHandle,
+                                  world::Sector* sector,
+                                  const vec2& pos,
+                                  float radius,
+                                  const event::Data& data)
+{
+    ptrHandle->events->push(
+        {.event = {.time = ptrHandle->simTime,
+                   .sectorId = sector->getId(),
+                   .data = data},
+         .area = sphys::EventArea{.pos = pos, .radius = radius}});
+}
+
+/** Creates events if the hit entity changes. Invalid: nothing is hit */
+static inline void setBeamHit(PtrHandle* ptrHandle,
+                              world::Sector* sector,
+                              opool::Beam& beam,
+                              opool::BeamHandle handle,
+                              const vec2& lastHitPos,
+                              EntityId hitEntity,
+                              const vec2& hitPos)
+{
+    if (beam.hitEntity == hitEntity)
+    {
+        return;
+    }
+    const float radius = ptrHandle->events->config.beamHitRadius;
+    if (beam.hitEntity != EntityId::Invalid())
+    {
+        pushLocalEvent(
+            ptrHandle,
+            sector,
+            lastHitPos,
+            radius,
+            event::BeamHitStop{.handle = handle.toGenericHandle(),
+                               .beam = beam.beam.toGenericHandle(),
+                               .pos = lastHitPos,
+                               .hitEntity = beam.hitEntity,
+                               .startTime = beam.hitStartTime});
+    }
+    beam.hitEntity = hitEntity;
+    beam.hitStartTime = 0;
+    if (hitEntity != EntityId::Invalid())
+    {
+        beam.hitStartTime = ptrHandle->simTime;
+        pushLocalEvent(
+            ptrHandle,
+            sector,
+            hitPos,
+            radius,
+            event::BeamHitStart{.handle = handle.toGenericHandle(),
+                                .beam = beam.beam.toGenericHandle(),
+                                .pos = hitPos,
+                                .hitEntity = hitEntity});
+    }
+}
+
 void sysProjPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
 {
     sector->projectilePool.foreach (
         [ptrHandle, dt, sector](opool::Projectile& projectile,
                                 opool::ProjectileHandle handle)
         {
-            // LIFETIME
-            projectile.lifetime += dt;
-            if (projectile.lifetime > projectile.lifetimeMax)
-            {
-                return con::FreeVecForeachRet::DESTROY;
-            }
-
             // MOVEMENT
+            // Also in the last tick, as the final position is sent to clients
             auto& ws = ptrHandle->world->getWorldShape();
             auto& trans = projectile.transform;
             trans.pos += projectile.vel * dt;
@@ -101,13 +160,20 @@ void sysProjPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                 return con::FreeVecForeachRet::DESTROY;
             }
 
+            // LIFETIME
+            projectile.lifetime += dt;
+            if (projectile.lifetime > projectile.lifetimeMax)
+            {
+                return con::FreeVecForeachRet::DESTROY;
+            }
+
             // COLLISION
             auto slot =
                 ptrHandle->registryMapping->getEntity(projectile.collExcept);
             auto ret = con::FreeVecForeachRet::OK;
             sector->queryBroadphasePoint(
                 trans.pos,
-                [slot, sector, &ret, ptrHandle, &trans, &projectile](
+                [slot, sector, &ret, ptrHandle, &trans, &projectile, handle](
                     const world::BpUserData& data)
                 {
                     if (data.type == world::BpUserType::Ecs)
@@ -131,6 +197,19 @@ void sysProjPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                             auto projData =
                                 ptrHandle->modManager->getProjectileLib()
                                     .getItem(projectile.proj);
+                            const float radius =
+                                ptrHandle->events->config.projectileHitRadius;
+                            pushLocalEvent(
+                                ptrHandle,
+                                sector,
+                                trans.pos,
+                                radius,
+                                event::ProjectileHit{
+                                    .handle = handle.toGenericHandle(),
+                                    .proj = projectile.proj.toGenericHandle(),
+                                    .pos = trans.pos,
+                                    .vel = projectile.vel,
+                                    .hitEntity = getEntityId(sector, other)});
                             if (projData)
                             {
                                 projColliderAction(ptrHandle,
@@ -160,6 +239,19 @@ struct BeamHit
 
 void sysBeamPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
 {
+    // Beams which were switched off in this tick
+    sector->beamPool.foreachDestroyed(
+        [ptrHandle, sector](opool::Beam& beam, opool::BeamHandle handle)
+        {
+            setBeamHit(ptrHandle,
+                       sector,
+                       beam,
+                       handle,
+                       beam.point2,
+                       EntityId::Invalid(),
+                       {});
+        });
+
     sector->beamPool.foreach (
         [ptrHandle, dt, sector](opool::Beam& beam, opool::BeamHandle handle)
         {
@@ -188,6 +280,20 @@ void sysBeamPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
             const con::AABB aabb = {.lower = aa, .upper = bb};
             const auto slot =
                 ptrHandle->registryMapping->getEntity(beam.collExcept);
+            const vec2 lastHitPos = beam.point2;
+            if (!slot || slot->sectorId != sector->getId())
+            {
+                // The ship was destroyed or left the sector, so the turret can
+                // not switch off this beam anymore
+                setBeamHit(ptrHandle,
+                           sector,
+                           beam,
+                           handle,
+                           lastHitPos,
+                           EntityId::Invalid(),
+                           {});
+                return con::FreeVecForeachRet::DESTROY;
+            }
 
             BeamHit hit;
             sector->queryBroadphase(
@@ -243,6 +349,13 @@ void sysBeamPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                 const auto& data = hit.data;
                 if (data.type == world::BpUserType::Ecs)
                 {
+                    setBeamHit(ptrHandle,
+                               sector,
+                               beam,
+                               handle,
+                               lastHitPos,
+                               getEntityId(sector, data.data.ent),
+                               hit.hitPoint);
                     beamColliderAction(ptrHandle,
                                        sector,
                                        hit.collLayer,
@@ -254,6 +367,13 @@ void sysBeamPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
             }
             else
             {
+                setBeamHit(ptrHandle,
+                           sector,
+                           beam,
+                           handle,
+                           lastHitPos,
+                           EntityId::Invalid(),
+                           {});
                 beam.point2 = beam.origin.pos
                               + beamData->range
                                     * smath::rotateVec2(vec2(0.0f, 1.0f), s, c);

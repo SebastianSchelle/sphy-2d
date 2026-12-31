@@ -275,7 +275,9 @@ template <class T> void FreeVec<T>::clear()
 
 template <class T> void FreeVec<T>::removeItem(Handle handle)
 {
-    if (handle.isValid())
+    // Do not remove a new item in the same slot with an outdated handle
+    if (handle.isValid()
+        && getGeneration(handle.getIdx()) == handle.getGeneration())
     {
         removeItem(handle.getIdx());
     }

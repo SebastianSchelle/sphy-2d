@@ -243,10 +243,51 @@ void Engine::sendOpoolData(
                 }
                 return con::FreeVecForeachRet::OK;
             });
-        if (mcomp.ser->adapter().currentWritePos() > 12)
+        if (mcomp.ser->adapter().currentWritePos()
+            > prot::MsgComposer::HeaderSize + 12)
         {
             mcomp.execute(sendQueue);
         }
+    }
+}
+
+template <class T>
+void Engine::sendOpoolChanges(
+    def::ClientInfo* client,
+    world::Sector* sector,
+    opool::ObjectPool<T>& pool,
+    long frametime,
+    uint16_t cmdId,
+    size_t junkSize,
+    std::function<void(bitsery::Serializer<OutputAdapter>& ser,
+                       T&,
+                       typename con::FreeVec<T>::Handle handle)> serClb)
+{
+    prot::MsgComposer mc(net::SendType::UDP, client->connectData.udpEndpoint);
+    auto start = [&]()
+    {
+        mc.startCommand(cmdId, 0);
+        mc.ser->value4b(sector->getId());
+        mc.ser->value8b(frametime);
+    };
+    auto add = [&](T& item, typename con::FreeVec<T>::Handle handle)
+    {
+        serClb(*mc.ser, item, handle);
+        if (mc.ser->adapter().currentWritePos() + junkSize
+            > prot::kMaxSerializedChunkBytes)
+        {
+            mc.execute(sendQueue);
+            mc.resetData();
+            start();
+        }
+    };
+    start();
+    pool.foreachNew(add);
+    pool.foreachDestroyed(add);
+    if (mc.ser->adapter().currentWritePos()
+        > prot::MsgComposer::HeaderSize + 12)
+    {
+        mc.execute(sendQueue);
     }
 }
 

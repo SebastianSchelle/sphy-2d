@@ -27,22 +27,6 @@
 #include <glm/gtx/norm.hpp>
 
 
-#define OPOOL_RECV(name, opool_n, junkSize, block)                             \
-    case prot::cmd::SEND_BEGIN_##name:                                         \
-        opool_n.markInactive();                                                \
-        break;                                                                 \
-    case prot::cmd::SEND_END_##name:                                           \
-        opool_n.deleteInactive();                                              \
-        break;                                                                 \
-    case prot::cmd::SEND_DATA_##name:                                          \
-        handleSendOpool(cmddes,                                                \
-                        dataEndPos,                                            \
-                        junkSize,                                              \
-                        [this](world::Sector* sector,                          \
-                               bitsery::Deserializer<InputAdapter>& cmddes)    \
-                        { block });                                            \
-        break;
-
 namespace sphyc
 {
 
@@ -210,11 +194,107 @@ void Model::setCurrentTime(gfx::RenderEngine& renderer, long frametime)
                          || renderer.getWorldZoom() >= realtimeZoomThr
                      ? realtimeDelay
                      : mapDelay;
-    rendertime = frametime - timeSyncData.serverLatency - delay;
+    // In server time, as all received data. Clocks may differ.
+    rendertime = frametime + timeSyncData.serverOffset
+                 - timeSyncData.serverLatency - delay;
+}
+
+void Model::handleGameEvents(bitsery::Deserializer<InputAdapter>& cmddes,
+                             size_t dataEndPos)
+{
+    while (cmddes.adapter().currentReadPos() < dataEndPos)
+    {
+        event::Event ev;
+        if (!event::readEvent(cmddes, ev)
+            || cmddes.adapter().error() != bitsery::ReaderError::NoError)
+        {
+            LG_W("Invalid or unknown game event received");
+            return;
+        }
+        eventQueue.push(ev);
+    }
+}
+
+void Model::processEvent(const event::Event& ev)
+{
+    // todo: effects, for now the events are only logged
+    const long delayMs = (rendertime - ev.time) / 1000;
+    std::visit(
+        [&](const auto& d)
+        {
+            using T = std::decay_t<decltype(d)>;
+            if constexpr (std::is_same_v<T, event::ProjectileHit>)
+            {
+                LG_I(
+                    "Event: projectile {} hit entity {} in sector {}, "
+                    "pos: ({}, {}), vel: ({}, {}), time: {} (+{} ms)",
+                    d.handle,
+                    d.hitEntity.toGenericHandle32(),
+                    ev.sectorId,
+                    d.pos.x,
+                    d.pos.y,
+                    d.vel.x,
+                    d.vel.y,
+                    ev.time,
+                    delayMs);
+            }
+            else if constexpr (std::is_same_v<T, event::BeamHitStart>)
+            {
+                LG_I(
+                    "Event: beam {} started to hit entity {} in sector {}, "
+                    "pos: ({}, {}), time: {} (+{} ms)",
+                    d.handle,
+                    d.hitEntity.toGenericHandle32(),
+                    ev.sectorId,
+                    d.pos.x,
+                    d.pos.y,
+                    ev.time,
+                    delayMs);
+            }
+            else if constexpr (std::is_same_v<T, event::BeamHitStop>)
+            {
+                LG_I(
+                    "Event: beam {} stopped to hit entity {} in sector {}, "
+                    "pos: ({}, {}), duration: {} ms, time: {} (+{} ms)",
+                    d.handle,
+                    d.hitEntity.toGenericHandle32(),
+                    ev.sectorId,
+                    d.pos.x,
+                    d.pos.y,
+                    (ev.time - d.startTime) / 1000,
+                    ev.time,
+                    delayMs);
+            }
+        },
+        ev.data);
+}
+
+void Model::deleteOutdatedPoolObjects()
+{
+    // Tolerance for changes of the render time
+    const long time = rendertime - TIM_1S;
+    for (uint32_t i = 0; i < world.getSectorCount(); ++i)
+    {
+        auto* sector = world.getSector(i);
+        sector->projectiles.deleteOutdated(time);
+        sector->beams.deleteOutdated(time);
+        sector->items.deleteOutdated(time);
+    }
 }
 
 void Model::modelLoopGame(float dt)
 {
+    if (timeSyncData.synced)
+    {
+        eventQueue.popUntil(rendertime,
+                            [this](const event::Event& ev)
+                            { processEvent(ev); });
+        DO_PERIODIC_U_EXTNOW(lastPoolCleanup,
+                             TIM_1S,
+                             frametime,
+                             [this]() { deleteOutdatedPoolObjects(); });
+    }
+
     if (renderer->getViewMode() == gfx::GameViewMode::ThirdPerson
         || renderer->getViewMode() == gfx::GameViewMode::Map)
     {
@@ -444,6 +524,13 @@ void Model::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
                     timeSyncData.offset[timeSyncData.cnt] =
                         serverTime - timeSyncData.t2;
                     timeSyncData.cnt++;
+                    if (!timeSyncData.synced)
+                    {
+                        // First estimation until there are enough samples
+                        timeSyncData.serverOffset = timeSyncData.offset[0];
+                        timeSyncData.serverLatency = timeSyncData.latency[0];
+                        timeSyncData.synced = true;
+                    }
                     if (timeSyncData.cnt == 10)
                     {
                         long latMin = 1000000000;
@@ -711,6 +798,9 @@ void Model::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
         case prot::cmd::DBG_DRAW:
             debugOverlay.receive(cmddes, dataEndPos);
             break;
+        case prot::cmd::GAME_EVENTS:
+            handleGameEvents(cmddes, dataEndPos);
+            break;
         case prot::cmd::UPD_GEN_INFO:
             handleUpdGeneral(cmddes, dataEndPos);
             break;
@@ -894,6 +984,7 @@ void Model::shutdownLocalServer()
 void Model::reset()
 {
     clientRegistry.clearSession();
+    clearSelectedEntities();
     debugOverlay.clear();
     activeSectors.clear();
     loadWorldSequence.reset();
@@ -908,6 +999,17 @@ void Model::reset()
     lastReqAllComponents = 0U;
     timeSyncData.serverLatency = 0U;
     timeSyncData.serverOffset = 0U;
+    timeSyncData.synced = false;
+    timeSyncData.waiting = false;
+    timeSyncData.cnt = 0;
+    eventQueue.clear();
+    for (uint32_t i = 0; i < world.getSectorCount(); ++i)
+    {
+        auto* sector = world.getSector(i);
+        sector->projectiles.clear();
+        sector->beams.clear();
+        sector->items.clear();
+    }
 }
 
 void Model::drawRealtimeShips(gfx::RenderEngine& renderer,
@@ -1116,8 +1218,9 @@ void Model::drawRealtimeItems(gfx::RenderEngine& renderer,
             .lower = bound.aabb.lower - vec2(100.0f, 100.0f),
             .upper = bound.aabb.upper + vec2(100.0f, 100.0f),
         };
-        sector->items.foreach (
-            [&renderer, &visibleBounds, this, &bound](opool::ItemClient& item)
+        sector->items.visit(
+            [&renderer, &visibleBounds, this, &bound](
+                const GenericHandle32&, const opool::ItemClient& item)
             {
                 opool::vec2Mixer posMix;
                 if (item.pos.interpolate(rendertime, posMix, {})
@@ -1139,12 +1242,8 @@ void Model::drawRealtimeItems(gfx::RenderEngine& renderer,
                                     worldPos,
                                     true);
                     }
-                    return true;
                 }
-                else
-                {
-                    return false;
-                }
+                return true;
             });
     }
 }
@@ -1164,8 +1263,9 @@ void Model::drawRealtimeProjectiles(
             .lower = bound.aabb.lower - vec2(100.0f, 100.0f),
             .upper = bound.aabb.upper + vec2(100.0f, 100.0f),
         };
-        sector->projectiles.foreach (
-            [&renderer, &visibleBounds, this, &bound](opool::ProjClient& proj)
+        sector->projectiles.visit(
+            [&renderer, &visibleBounds, this, &bound](
+                const GenericHandle32&, const opool::ProjClient& proj)
             {
                 opool::vec2Mixer posMix;
                 if (proj.pos.interpolate(rendertime, posMix, {})
@@ -1186,12 +1286,8 @@ void Model::drawRealtimeProjectiles(
                                      gfx::RenderEngine::zIdxProjectile,
                                      worldPos);
                     }
-                    return true;
                 }
-                else
-                {
-                    return false;
-                }
+                return true;
             });
     }
 }
@@ -1210,8 +1306,9 @@ void Model::drawRealtimeBeams(gfx::RenderEngine& renderer,
             .lower = bound.aabb.lower - vec2(100.0f, 100.0f),
             .upper = bound.aabb.upper + vec2(100.0f, 100.0f),
         };
-        sector->beams.foreach (
-            [&renderer, &visibleBounds, this, &bound](opool::BeamClient& beam)
+        sector->beams.visit(
+            [&renderer, &visibleBounds, this, &bound](
+                const GenericHandle32&, const opool::BeamClient& beam)
             {
                 opool::LineMixer lineMix;
                 if (beam.line.interpolate(rendertime, lineMix, {}))
@@ -1241,10 +1338,9 @@ void Model::drawRealtimeBeams(gfx::RenderEngine& renderer,
                                 beamD->width,
                                 gfx::RenderEngine::zIdxProjectile);
                         }
-                        return true;
                     }
                 }
-                return false;
+                return true;
             });
     }
 }

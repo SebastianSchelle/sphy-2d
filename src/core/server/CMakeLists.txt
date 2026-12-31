@@ -12,7 +12,10 @@ set(SERVER_INC_PUBLIC
 
 set(SERVER_SOURCES
     engine.cpp
+    engine-populate.cpp
+    world-setup.cpp
     debug-stream.cpp
+    event-dispatcher.cpp
     entity-spawner.cpp
     server.cpp
     main.cpp

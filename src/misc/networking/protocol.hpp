@@ -155,6 +155,7 @@ const uint16_t UPD_ECS_MAP = 0x0017;
 const uint16_t UPD_GEN_INFO = 0x0018;
 const uint16_t HANDSHAKE = 0x0019;
 const uint16_t SHUTDOWN = 0x0020;
+const uint16_t GAME_EVENTS = 0x0021;  // see game-event.hpp
 
 
 

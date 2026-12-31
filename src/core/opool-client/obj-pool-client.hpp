@@ -6,75 +6,50 @@
 namespace opool
 {
 
+/**
+ * Client side copy of a server object pool.
+ *
+ * The client renders the past. So an object which is already destroyed on the
+ * server still has to be drawn until its last sample, while a new object may
+ * already use the same slot. Therefore objects are identified by index and
+ * generation.
+ */
 template <class T> class OpoolClient
 {
   public:
-    struct OpoolWrapper
-    {
-        uint16_t generation;
-        bool active;
-        T item;
-    };
-    OpoolClient() {}
-    ~OpoolClient() {}
-    void markInactive();
-    void deleteInactive();
-    void updateObject(const GenericHandle32& handle, const T::Params& p);
-    void foreach (std::function<bool(T& proj)> clb);
-    /** Visits active objects without changing them. Return false to stop. */
+    void updateObject(const GenericHandle32& handle,
+                      const typename T::Params& p);
+    /** Visits all objects without changing them. Return false to stop. */
     void visit(
         std::function<bool(const GenericHandle32& handle, const T& item)> clb)
         const;
+    /** Deletes objects without samples since time */
+    void deleteOutdated(long time);
     void clear()
     {
         objects.clear();
     }
+    size_t size() const
+    {
+        return objects.size();
+    }
 
   private:
-    unordered_map<uint32_t, OpoolWrapper> objects;
+    static uint64_t toKey(const GenericHandle32& handle)
+    {
+        return ((uint64_t)handle.gen << 32) | handle.idx;
+    }
+    unordered_map<uint64_t, T> objects;
 };
 
 template <class T>
 void OpoolClient<T>::updateObject(const GenericHandle32& handle,
-                                      const T::Params& p)
+                                  const typename T::Params& p)
 {
-    auto it = objects.find(handle.idx);
-    if (it != objects.end())
+    const auto [it, isNew] = objects.try_emplace(toKey(handle), p);
+    if (!isNew)
     {
-        OpoolWrapper& item = it->second;
-        item.active = true;
-        if (item.generation == handle.gen)
-        {
-            // update object
-            item.item.update(p);
-        }
-        else
-        {
-            // new projectile on occupied space
-            item.generation = handle.gen;
-            item.item = T(p);
-        }
-    }
-    else
-    {
-        // New object in new slot
-        objects[handle.idx] = {
-            .generation = handle.gen, .active = true, .item = T(p)};
-    }
-}
-
-template <class T>
-void OpoolClient<T>::foreach (std::function<bool(T& proj)> clb)
-{
-    for (auto& item : objects)
-    {
-        if (item.second.active)
-        {
-            if(!clb(item.second.item))
-            {
-                item.second.active = false;
-            }
-        }
+        it->second.update(p);
     }
 }
 
@@ -82,40 +57,20 @@ template <class T>
 void OpoolClient<T>::visit(
     std::function<bool(const GenericHandle32& handle, const T& item)> clb) const
 {
-    for (const auto& [idx, wrapper] : objects)
+    for (const auto& [key, item] : objects)
     {
-        if (wrapper.active
-            && !clb({.idx = idx, .gen = wrapper.generation}, wrapper.item))
+        if (!clb({.idx = (uint32_t)key, .gen = (uint16_t)(key >> 32)}, item))
         {
             return;
         }
     }
 }
 
-template <class T>
-void OpoolClient<T>::markInactive()
+template <class T> void OpoolClient<T>::deleteOutdated(long time)
 {
-    for (auto& it : objects)
-    {
-        auto& item = it.second;
-        item.active = false;
-    }
-}
-
-template <class T>
-void OpoolClient<T>::deleteInactive()
-{
-    for (auto it = objects.begin(); it != objects.end();)
-    {
-        if (!it->second.active)
-        {
-            it = objects.erase(it);
-        }
-        else
-        {
-            it++;
-        }
-    }
+    std::erase_if(objects,
+                  [time](const auto& entry)
+                  { return entry.second.newestTime() < time; });
 }
 
 }  // namespace opool

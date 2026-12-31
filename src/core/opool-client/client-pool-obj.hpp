@@ -12,6 +12,10 @@
 namespace opool
 {
 
+// Larger than for entities, as there are additional samples for the exact
+// creation and destruction time. Covers about 500 ms at 30 Hz.
+constexpr uint8_t kPoolInterpolDepth = 16;
+
 struct vec2Mixer
 {
     vec2 pos;
@@ -52,7 +56,7 @@ struct ProjClient
         long time;
         gobj::ProjectileHandle proj;
     };
-    InterpolData<vec2Mixer> pos;
+    InterpolData<vec2Mixer, kPoolInterpolDepth> pos;
     float rot;
     gobj::ProjectileHandle proj;
 
@@ -64,6 +68,10 @@ struct ProjClient
     void update(const Params& p)
     {
         pos.addSample({p.tr.pos}, p.time);
+    }
+    long newestTime() const
+    {
+        return pos.newestTime();
     }
 };
 using ProjHandleClient = typename con::FreeVec<ProjClient>::Handle;
@@ -77,7 +85,7 @@ struct BeamClient
         long time;
         gobj::BeamHandle beam;
     };
-    InterpolData<LineMixer> line;
+    InterpolData<LineMixer, kPoolInterpolDepth> line;
     gobj::BeamHandle beam;
 
     BeamClient() {}
@@ -88,6 +96,10 @@ struct BeamClient
     void update(const Params& p)
     {
         line.addSample({p.p1, p.p2}, p.time);
+    }
+    long newestTime() const
+    {
+        return line.newestTime();
     }
 };
 using BeamHandleClient = typename con::FreeVec<BeamClient>::Handle;
@@ -101,7 +113,7 @@ struct ItemClient
         uint32_t quantity;
         long time;
     };
-    InterpolData<vec2Mixer> pos;
+    InterpolData<vec2Mixer, kPoolInterpolDepth> pos;
     float rot;
     gobj::ItemHandle item;
     uint32_t quantity;
@@ -116,6 +128,10 @@ struct ItemClient
     {
         pos.addSample({p.transform.pos}, p.time);
         quantity = p.quantity;
+    }
+    long newestTime() const
+    {
+        return pos.newestTime();
     }
 };
 using ItemHandleClient = typename con::FreeVec<ItemClient>::Handle;

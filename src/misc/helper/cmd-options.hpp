@@ -3,6 +3,7 @@
 
 #include "os-helper.hpp"
 #include <boost/program_options.hpp>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 
@@ -135,13 +136,23 @@ class CmdLinOptionsServer : public CmdLineOptions
         {
             savedir = ".";
         }
+        if (vm.count("worldconf"))
+        {
+            // The working directory is changed before the file is read
+            worldconf =
+                std::filesystem::absolute(vm["worldconf"].as<std::string>())
+                    .string();
+        }
         return true;
     }
     static void createCmdLineOptions(po::options_description& desc)
     {
         CmdLineOptions::createCmdLineOptions(desc);
         desc.add_options()(
-            "savedir,s", po::value<std::string>(), "Save directory");
+            "savedir,s", po::value<std::string>(), "Save directory")(
+            "worldconf,f",
+            po::value<std::string>(),
+            "Create a new world from this file instead of the save");
     }
     static bool handleDefaultCmdLineOptions(int argc,
                                             char* argv[],
@@ -165,6 +176,7 @@ class CmdLinOptionsServer : public CmdLineOptions
     }
 
     std::string savedir;
+    std::string worldconf;
 };
 
 

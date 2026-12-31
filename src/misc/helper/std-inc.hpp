@@ -195,6 +195,7 @@ enum class SaveType
     Normal,
     Menu,
     Test,
+    Scenario,  // test scenario, never saved
 };
 
 namespace tim
@@ -1227,9 +1228,8 @@ inline bool check(uint number, uint mask)
 }  // namespace bitm
 
 
-#define INTERPOL_DEPTH 5
-
-template <class T> class InterpolData
+/** History of samples, has to cover the render delay: DEPTH * sample interval */
+template <class T, uint8_t DEPTH = 5> class InterpolData
 {
   public:
     void addSample(const T& sample, long ts, int minDt = 0)
@@ -1238,9 +1238,38 @@ template <class T> class InterpolData
         {
             return;
         }
-        newest = next(newest);
-        history[newest] = sample;
-        timestamps[newest] = ts;
+        if (timestamps[newest] - ts > MAX_REORDER_TIME)
+        {
+            // Not a reordered packet, the clock of the server was changed
+            clear();
+        }
+        if (ts == timestamps[newest])
+        {
+            history[newest] = sample;
+            return;
+        }
+        uint8_t i = next(newest);
+        if (ts < timestamps[newest])
+        {
+            // Reordered packet, keep the history sorted
+            if (ts <= timestamps[i])
+            {
+                return;
+            }
+            newest = i;
+            for (int n = 0; n < DEPTH - 1 && timestamps[previous(i)] > ts; ++n)
+            {
+                history[i] = history[previous(i)];
+                timestamps[i] = timestamps[previous(i)];
+                i = previous(i);
+            }
+        }
+        else
+        {
+            newest = i;
+        }
+        history[i] = sample;
+        timestamps[i] = ts;
     }
     bool interpolate(long time,
                      T& t,
@@ -1256,7 +1285,7 @@ template <class T> class InterpolData
         uint8_t i = 0;
         while (time < timestamps[p])
         {
-            if (i++ == INTERPOL_DEPTH - 1)
+            if (i++ == DEPTH - 1)
             {
                 if (relaxed)
                 {
@@ -1285,6 +1314,12 @@ template <class T> class InterpolData
                 return false;
             }
         }
+        else if (n == p)
+        {
+            // Exactly the newest sample
+            t = history[p];
+            return true;
+        }
         else
         {
             alpha = (float)(time - timestamps[p])
@@ -1292,6 +1327,10 @@ template <class T> class InterpolData
             t = history[p].mix(history[n], alpha, extraParam);
             return true;
         }
+    }
+    long newestTime() const
+    {
+        return timestamps[newest];
     }
     bool hasRecentData(long time)
     {
@@ -1303,24 +1342,26 @@ template <class T> class InterpolData
     }
     void clear()
     {
-        for (int i = 0; i < INTERPOL_DEPTH; ++i)
+        for (int i = 0; i < DEPTH; ++i)
         {
             timestamps[i] = 0;
         }
     }
 
   private:
+    static constexpr long MAX_REORDER_TIME = 10000000;  // [us]
+
     uint8_t next(uint8_t i) const
     {
-        return (i + 1) % INTERPOL_DEPTH;
+        return (i + 1) % DEPTH;
     }
 
     uint8_t previous(uint8_t i) const
     {
-        return (i + INTERPOL_DEPTH - 1) % INTERPOL_DEPTH;
+        return (i + DEPTH - 1) % DEPTH;
     }
-    long timestamps[INTERPOL_DEPTH] = {0};
-    T history[INTERPOL_DEPTH];
+    long timestamps[DEPTH] = {0};
+    T history[DEPTH];
     uint8_t newest = 0;
 };
 

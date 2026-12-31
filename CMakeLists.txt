@@ -186,7 +186,55 @@ target_include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/entt/src
 )
 
+add_executable(
+    test-client-sync
+    test/test-client-sync.cpp
+)
+target_link_libraries(
+    test-client-sync
+    PRIVATE
+    helper
+    ${TEST_LIBS}
+)
+target_include_directories(
+    test-client-sync
+    PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/helper
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/networking
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/client
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ecs-comp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/game-objects/libraries
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/obj-pool
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/opool-client
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/magic_enum/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/bitsery/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/glm
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/entt/src
+)
+
+add_executable(
+    test-world-setup
+    test/test-world-setup.cpp
+    src/core/server/world-setup.cpp
+)
+target_link_libraries(
+    test-world-setup
+    PRIVATE
+    helper
+    ${TEST_LIBS}
+)
+target_include_directories(
+    test-world-setup
+    PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/server
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/magic_enum/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/bitsery/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/glm
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/entt/src
+)
+
 include(GoogleTest)
 gtest_discover_tests(test-shelf-allocator)
 gtest_discover_tests(test-coll-sweep)
-
+gtest_discover_tests(test-client-sync)
+gtest_discover_tests(test-world-setup)

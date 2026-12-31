@@ -98,6 +98,14 @@ Engine::Engine(const sphy::CmdLinOptionsServer& options,
     intAutosave = (long)(CFG_FLOAT(config, 10.0f, "engine", "autosave") * 60.0f
                          * 1000000.0f);
     realtimeZoomThr = CFG_FLOAT(config, 0.05f, "realtime-zoom-thr");
+    ptrHandle->events = &eventDispatcher;
+    eventDispatcher.config = {
+        .projectileHitRadius = CFG_FLOAT(
+            config, 1000.0f, "engine", "events", "radius", "projectile-hit"),
+        .beamHitRadius = CFG_FLOAT(
+            config, 1000.0f, "engine", "events", "radius", "beam-hit"),
+        .realtimeZoomThr = realtimeZoomThr,
+    };
 
     ecs::initCollAvoid(config);
 
@@ -193,8 +201,6 @@ void Engine::engineLoop()
             case EngineState::LoadWorld:
                 if (loadFromFolder())
                 {
-                    // todo: remove, just as long as there is no proper saving
-                    populateWorld();
                     state = EngineState::Running;
                 }
                 else
@@ -214,6 +220,7 @@ void Engine::engineLoop()
                 break;
             case EngineState::Running:
             {
+                ptrHandle->simTime = nowU;
                 update(dt);
                 runConnectedClientWorkSequencers();
                 clientUpd(nowU);
@@ -347,7 +354,7 @@ void Engine::runConnectedClientWorkSequencers()
 void Engine::startFromFolder()
 {
     std::string saveFld = options.savedir + "/save-data";
-    if (fs::exists(saveFld))
+    if (options.worldconf.empty() && fs::exists(saveFld))
     {
         state = EngineState::LoadWorld;
     }
@@ -371,11 +378,25 @@ bool Engine::loadFromFolder()
 
 bool Engine::createFromConfig()
 {
-    std::string configPath = options.savedir + "/config.yaml";
+    const std::string configPath = options.worldconf.empty()
+                                       ? options.savedir + "/config.yaml"
+                                       : options.worldconf;
     if (fs::exists(configPath))
     {
-        saveConfig.clear();
-        saveConfig.addDefs(configPath);
+        try
+        {
+            saveConfig.clear();
+            saveConfig.addDefs(configPath);
+            worldSetup = WorldSetup::fromYaml(YAML::LoadFile(configPath));
+            saveType = magic_enum::enum_cast<SaveType>(
+                           CFG_STRING(saveConfig, string("Normal"), "type"))
+                           .value_or(SaveType::Normal);
+        }
+        catch (const std::exception& e)
+        {
+            LG_E("Invalid world config {}: {}", configPath, e.what());
+            return false;
+        }
 
         uint32_t seedWorldGen = CFG_UINT(saveConfig, 0.0f, "seed", "world-gen");
         LG_E("Seed: {}", seedWorldGen);
@@ -423,7 +444,7 @@ bool Engine::loadMods()
 
 void Engine::saveGame()
 {
-    if (saveType != SaveType::Menu)
+    if (saveType != SaveType::Menu && saveType != SaveType::Scenario)
     {
         world.saveWorld(options.savedir);
     }
@@ -1058,6 +1079,8 @@ void Engine::registerConsoleCommands()
 
 void Engine::clientUpd(long frametime)
 {
+    eventDispatcher.dispatch(
+        activeClientHandles, clientLib, ptrHandle, sendQueue);
     forActiveClients(
         [this, frametime](def::ClientInfo* clientInfo)
         {
@@ -1072,8 +1095,7 @@ void Engine::clientUpd(long frametime)
                 {
                     lastClientViewRect = clientInfo->clientViewRect;
                 }
-                clientUpdRealtimeNewOpoolObjs(clientInfo, frametime);
-                clientUpdRealtimeDestroyedOpoolObjs(clientInfo, frametime);
+                clientUpdRealtimeChangedOpoolObjs(clientInfo, frametime);
                 DO_PERIODIC_U_EXTNOW(
                     clientInfo->lastClientUpdRealtime,
                     intRealtime,
@@ -1153,113 +1175,77 @@ void Engine::clientUpd(long frametime)
 //         });
 // }
 
-void Engine::clientUpdRealtimeNewOpoolObjs(def::ClientInfo* clientInfo,
-                                           long frametime)
+static void writeProjectile(const con::AABB& aabb,
+                            bitsery::Serializer<OutputAdapter>& ser,
+                            const opool::Projectile& proj,
+                            opool::ProjectileHandle handle)
 {
-    const auto& tl = clientInfo->clientViewRect.tl;
-    const auto& br = clientInfo->clientViewRect.br;
-    const float halfSize = world.getWorldShape().sectorSize / 2.0f;
-    for (uint32_t secX = tl.pos.x; secX <= br.pos.x; ++secX)
+    if (aabb.containsPoint(proj.transform.pos))
     {
-        for (uint32_t secY = tl.pos.y; secY <= br.pos.y; ++secY)
-        {
-            auto sector = world.getSectorByCoords(secX, secY);
-            if (sector)
-            {
-                const vec2 lower(
-                    (secX == tl.pos.x) ? tl.sectorPos.x - 100.0f : -halfSize,
-                    (secY == tl.pos.y) ? tl.sectorPos.y - 100.0f : -halfSize);
-                const vec2 upper(
-                    (secX == br.pos.x) ? br.sectorPos.x + 100.0f : halfSize,
-                    (secY == br.pos.y) ? br.sectorPos.y + 100.0f : halfSize);
-                const con::AABB aabb{.lower = lower, .upper = upper};
-                const auto& udpEnd = clientInfo->connectData.udpEndpoint;
-
-                prot::MsgComposer mc(net::SendType::UDP, udpEnd);
-                mc.startCommand(prot::cmd::SEND_DATA_PROJ, 0);
-                mc.ser->value4b(sector->getId());
-                mc.ser->value8b(frametime);
-                sector->projectilePool.foreachNew(
-                    [aabb, &mc, sector, frametime, this](
-                        opool::Projectile& proj, opool::ProjectileHandle handle)
-                    {
-                        if (aabb.containsPoint(proj.transform.pos))
-                        {
-                            mc.ser->object(handle.toGenericHandle());
-                            mc.ser->object(proj.transform);
-                            mc.ser->object(proj.proj.toGenericHandle());
-                            if (mc.ser->adapter().currentWritePos() + 20 + 6
-                                > prot::kMaxSerializedChunkBytes)
-                            {
-                                mc.execute(sendQueue);
-                                mc.resetData();
-                                mc.startCommand(prot::cmd::SEND_DATA_PROJ, 0);
-                                mc.ser->value4b(sector->getId());
-                                mc.ser->value8b(frametime);
-                            }
-                        }
-                    });
-                if (mc.ser->adapter().currentWritePos() > 12)
-                {
-                    mc.execute(sendQueue);
-                }
-            }
-        }
+        ser.object(handle.toGenericHandle());
+        ser.object(proj.transform);
+        ser.object(proj.proj.toGenericHandle());
     }
 }
 
+static void writeBeam(const con::AABB& aabb,
+                      bitsery::Serializer<OutputAdapter>& ser,
+                      const opool::Beam& beam,
+                      opool::BeamHandle handle)
+{
+    const con::AABB aabbBeam = {
+        .lower = glm::min(beam.origin.pos, beam.point2),
+        .upper = glm::max(beam.origin.pos, beam.point2)};
+    if (aabb.overlaps(aabbBeam))
+    {
+        ser.object(handle.toGenericHandle());
+        ser.object(beam.origin.pos);
+        ser.object(beam.point2);
+        ser.object(beam.beam.toGenericHandle());
+    }
+}
 
-void Engine::clientUpdRealtimeDestroyedOpoolObjs(def::ClientInfo* clientInfo,
-                                                 long frametime)
+void Engine::clientUpdRealtimeChangedOpoolObjs(def::ClientInfo* clientInfo,
+                                               long frametime)
 {
     const auto& tl = clientInfo->clientViewRect.tl;
     const auto& br = clientInfo->clientViewRect.br;
+    // Also at sector borders, objects are destroyed right behind them
+    constexpr float margin = 100.0f;
     const float halfSize = world.getWorldShape().sectorSize / 2.0f;
     for (uint32_t secX = tl.pos.x; secX <= br.pos.x; ++secX)
     {
         for (uint32_t secY = tl.pos.y; secY <= br.pos.y; ++secY)
         {
             auto sector = world.getSectorByCoords(secX, secY);
-            if (sector)
+            if (!sector)
             {
-                const vec2 lower(
-                    (secX == tl.pos.x) ? tl.sectorPos.x - 100.0f : -halfSize,
-                    (secY == tl.pos.y) ? tl.sectorPos.y - 100.0f : -halfSize);
-                const vec2 upper(
-                    (secX == br.pos.x) ? br.sectorPos.x + 100.0f : halfSize,
-                    (secY == br.pos.y) ? br.sectorPos.y + 100.0f : halfSize);
-                const con::AABB aabb{.lower = lower, .upper = upper};
-                const auto& udpEnd = clientInfo->connectData.udpEndpoint;
-
-                prot::MsgComposer mc(net::SendType::UDP, udpEnd);
-                mc.startCommand(prot::cmd::SEND_DATA_PROJ, 0);
-                mc.ser->value4b(sector->getId());
-                mc.ser->value8b(frametime);
-                sector->projectilePool.foreachDestroyed(
-                    [aabb, &mc, sector, frametime, this](
-                        opool::Projectile& proj, opool::ProjectileHandle handle)
-                    {
-                        if (aabb.containsPoint(proj.transform.pos))
-                        {
-                            mc.ser->object(handle.toGenericHandle());
-                            mc.ser->object(proj.transform);
-                            mc.ser->object(proj.proj.toGenericHandle());
-                            if (mc.ser->adapter().currentWritePos() + 20 + 6
-                                > prot::kMaxSerializedChunkBytes)
-                            {
-                                mc.execute(sendQueue);
-                                mc.resetData();
-                                mc.startCommand(prot::cmd::SEND_DATA_PROJ, 0);
-                                mc.ser->value4b(sector->getId());
-                                mc.ser->value8b(frametime);
-                            }
-                        }
-                    });
-                if (mc.ser->adapter().currentWritePos() > 12)
-                {
-                    mc.execute(sendQueue);
-                }
+                continue;
             }
+            const vec2 lower((secX == tl.pos.x) ? tl.sectorPos.x : -halfSize,
+                             (secY == tl.pos.y) ? tl.sectorPos.y : -halfSize);
+            const vec2 upper((secX == br.pos.x) ? br.sectorPos.x : halfSize,
+                             (secY == br.pos.y) ? br.sectorPos.y : halfSize);
+            const con::AABB aabb{.lower = lower - vec2(margin, margin),
+                                 .upper = upper + vec2(margin, margin)};
+            sendOpoolChanges<opool::Projectile>(
+                clientInfo,
+                sector,
+                sector->projectilePool,
+                frametime,
+                prot::cmd::SEND_DATA_PROJ,
+                6 + 16,
+                [&aabb](auto& ser, const auto& proj, auto handle)
+                { writeProjectile(aabb, ser, proj, handle); });
+            sendOpoolChanges<opool::Beam>(
+                clientInfo,
+                sector,
+                sector->beamPool,
+                frametime,
+                prot::cmd::SEND_DATA_BEAM,
+                6 + 20,
+                [&aabb](auto& ser, const auto& beam, auto handle)
+                { writeBeam(aabb, ser, beam, handle); });
         }
     }
 }
@@ -1344,17 +1330,8 @@ void Engine::clientUpdRealtime(def::ClientInfo* clientInfo, long frametime)
                     frametime,
                     prot::cmd::SEND_DATA_PROJ,
                     6 + 16,
-                    [aabb](bitsery::Serializer<OutputAdapter>& ser,
-                           opool::Projectile& item,
-                           opool::ProjectileHandle handle)
-                    {
-                        if (aabb.containsPoint(item.transform.pos))
-                        {
-                            ser.object(handle.toGenericHandle());
-                            ser.object(item.transform);
-                            ser.object(item.proj.toGenericHandle());
-                        }
-                    });
+                    [aabb](auto& ser, const auto& proj, auto handle)
+                    { writeProjectile(aabb, ser, proj, handle); });
 
                 sendOpoolData<opool::Beam>(
                     clientInfo,
@@ -1362,25 +1339,8 @@ void Engine::clientUpdRealtime(def::ClientInfo* clientInfo, long frametime)
                     frametime,
                     prot::cmd::SEND_DATA_BEAM,
                     6 + 20,
-                    [aabb](bitsery::Serializer<OutputAdapter>& ser,
-                           opool::Beam& beam,
-                           opool::BeamHandle handle)
-                    {
-                        const vec2 pos = beam.origin.pos;
-                        const vec2 pos2 = beam.point2;
-                        const vec2 aa = vec2(std::min(pos.x, pos2.x),
-                                             std::min(pos.y, pos2.y));
-                        const vec2 bb = vec2(std::max(pos.x, pos2.x),
-                                             std::max(pos.y, pos2.y));
-                        const con::AABB aabbBeam = {.lower = aa, .upper = bb};
-                        if (aabb.overlaps(aabbBeam))
-                        {
-                            ser.object(handle.toGenericHandle());
-                            ser.object(beam.origin.pos);
-                            ser.object(beam.point2);
-                            ser.object(beam.beam.toGenericHandle());
-                        }
-                    });
+                    [aabb](auto& ser, const auto& beam, auto handle)
+                    { writeBeam(aabb, ser, beam, handle); });
 
                 prot::MsgComposer mcItem(net::SendType::UDP, udpEnd);
                 prot::MsgComposer mcEcs(net::SendType::UDP, udpEnd);
@@ -1885,205 +1845,6 @@ ecs::EntityId Engine::spawnAsteroid(world::Sector* sector,
 //                    .naturalRot = rot});
 //     }
 // }
-
-void Engine::populateTestWorld()
-{
-    int ships = CFG_INT(saveConfig, 10.0f, "populate", "ships");
-    int asteroids = CFG_INT(saveConfig, 10.0f, "populate", "asteroids");
-    bool first = true;
-
-
-    factions.addItem(
-        "AsteroidBlasters",
-        dipl::Faction(
-            {.name = "Based Asteroid Blasters",
-             .description =
-                 "Blasting asteroids with nukes like there is no tomorrow"}));
-    auto cliFact = factions.addItem(
-        "SpaceChads",
-        dipl::Faction(
-            {.name = "Space Chads",
-             .description = "Also nuking everything. But mostly aliens"}));
-    factions.addItem(
-        "BetaCucks",
-        dipl::Faction(
-            {.name = "Beta Cucks",
-             .description =
-                 "Cucked by the space tucans, their life is miserable."}));
-
-    auto menuClient = registerClient(
-        def::ClientInfo("Based Menu Chad",
-                        net::ConnectDataMenu,
-                        def::Dbg::enConsole | def::Dbg::enDebugDraw,
-                        cliFact));
-
-    auto randPos = [this]()
-    {
-        return vec2{randWorldGen.float_range(-world.getHalfSectorSize() * 0.8f,
-                                             world.getHalfSectorSize() * 0.8f),
-                    randWorldGen.float_range(-world.getHalfSectorSize() * 0.8f,
-                                             world.getHalfSectorSize() * 0.8f)};
-    };
-
-    for (int i = 0; i < ships; ++i)
-    {
-        const vec2 pos = randPos();
-        const float rot = randWorldGen.float_range(0, 2.0f * M_PIf);
-        const auto hFaction =
-            first ? cliFact : factions.randomHandle(randWorldGen);
-
-        const auto sector = world.getSector(
-            randWorldGen.int_range(0, world.getSectorCount() - 1));
-        const auto ent = objb::ShipRecipe::spawn(
-            modManager.getShipRecipeLib().randomHandle(randWorldGen),
-            {.ptrHandle = ptrHandle,
-             .sector = sector,
-             .pos = pos,
-             .rot = rot,
-             .hFaction = hFaction});
-
-        if (first)
-        {
-            first = false;
-            auto clientInfo = clientLib.getItem(menuClient);
-            clientInfo->activeEntity = ent;
-        }
-    }
-
-    for (int i = 0; i < asteroids; ++i)
-    {
-        vec2 pos = randPos();
-        float rot = randWorldGen.float_range(-0.5f, 0.5f);
-        auto sector = world.getSector(
-            randWorldGen.int_range(0, world.getSectorCount() - 1));
-
-        objb::AsteroidRecipe rec(
-            modManager.getAsteroidLib().randomHandle(randWorldGen));
-        rec.spawn({.ptrHandle = ptrHandle,
-                   .sector = sector,
-                   .pos = pos,
-                   .naturalRot = rot});
-    }
-}
-
-void Engine::populateWorld()
-{
-    switch (saveType)
-    {
-        case SaveType::Menu:
-            populateTestWorld();
-            break;
-        case SaveType::Test:
-            populateTestWorld();
-            break;
-        default:
-            populateTestWorld();
-            break;
-    }
-
-    /*;
-    bool first = true;
-
-    for (int i = 0; i < 10000; ++i)
-    {
-        vec2 pos = vec2{posDist(gen), posDist(gen)};
-        float rot = rotDist(gen);
-        uint32_t sectorId = sectorPick(gen);
-        auto sector = world.getSector(sectorId);
-
-        auto ent = objb::ShipRecipe::spawn(
-            modManager.getShipRecipeLib().randomHandle(randWorldGen),
-            {.ptrHandle = ptrHandle, .sector = sector, .pos = pos, .rot = rot});
-
-        if (first)
-        {
-            first = false;
-            auto clientInfo = clientLib.getItem(menuClient);
-            clientInfo->activeEntity = ent;
-        }
-    }
-    static constexpr const char* kStationParts[] = {
-        "ter-strut-4", "ter-strut-3", "ter-habitat-1"};
-    static constexpr const char* kStationParts2[] = {"ter-solar-s",
-                                                     "ter-cont-s"};
-    static constexpr size_t kStationPartsCount =
-        sizeof(kStationParts) / sizeof(kStationParts[0]);
-    static constexpr size_t kStationParts2Count =
-        sizeof(kStationParts2) / sizeof(kStationParts2[0]);
-
-    for (int i = 0; i < 0; i++)
-    {
-        vec2 pos = vec2{posDist(gen), posDist(gen)};
-        float rot = rotDist(gen);
-        uint32_t sectorId = sectorPick(gen);
-        ecs::EntityId stationId =
-            entitySpawner->spawnStation(sectorId, ecs::Transform{pos, rot});
-
-        const char* partName1 = kStationParts[rand() % kStationPartsCount];
-        gobj::StationPartHandle partHandle1 =
-            modManager.getStationPartLib().getHandle(partName1);
-
-        gobj::StationPart* part1 =
-            modManager.getStationPartLib().getItem(partHandle1);
-        if (!part1)
-        {
-        LG_E("Spawn test station: station part '{}' not in library;
-    skip", partName1); continue;
-        }
-        ecs::EntityId partId =
-            entitySpawner->addFirstStationPart(stationId, partHandle1, rot);
-        if (partId == ecs::EntityId::Invalid())
-        {
-            continue;
-        }
-
-        for (int j = 0; j < part1->connectors.size(); j++)
-        {
-            const char* partName2 =
-                kStationParts2[rand() % kStationParts2Count];
-            gobj::StationPartHandle partHandle2 =
-                modManager.getStationPartLib().getHandle(partName2);
-            gobj::StationPart* part2 =
-                modManager.getStationPartLib().getItem(partHandle2);
-            if (!part2 || part2->connectors.empty())
-            {
-                continue;
-            }
-            entitySpawner->addStationPart(stationId,
-                                          partId,
-                                          partHandle2,
-                                          j,
-                                          rand() %
-    part2->connectors.size());
-        }
-
-        // ecs::EntityId partId2 =
-        //     addStationPart(stationId,
-        //                    partId,
-        // modManager.getStationPartLib().getHandle("strut-1"),
-        //                    0,
-        //                    0);
-        // ecs::EntityId partId3 =
-        //     addStationPart(stationId,
-        //                    partId,
-        // modManager.getStationPartLib().getHandle("strut-1"),
-        //                    1,
-        //                    1);
-        // ecs::EntityId partId4 =
-        //     addStationPart(stationId,
-        //                    partId3,
-        // modManager.getStationPartLib().getHandle("tank-1"),
-        //                    0,
-        //                    0);
-        // ecs::EntityId partId5 =
-        //     addStationPart(stationId,
-        //                    partId4,
-        // modManager.getStationPartLib().getHandle("strut-1"),
-        //                    1,
-        //                    0);
-    }
-    */
-}
 
 void Engine::markPlayerSectors()
 {

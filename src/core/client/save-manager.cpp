@@ -44,6 +44,46 @@ void SaveManager::listSaveInfos(std::vector<SaveInfo>& saves)
     }
 }
 
+vector<ScenarioInfo> SaveManager::listScenarios() const
+{
+    vector<ScenarioInfo> scenarios;
+    std::error_code ec;
+    for (const auto& entry :
+         std::filesystem::directory_iterator(getScenarioDir(), ec))
+    {
+        if (!entry.is_regular_file() || entry.path().extension() != ".yaml")
+        {
+            continue;
+        }
+        const string path = entry.path().string();
+        try
+        {
+            const YAML::Node node = YAML::LoadFile(path);
+            const string id = entry.path().stem().string();
+            scenarios.push_back(
+                {.id = id,
+                 .name = node["name"].as<string>(id),
+                 .description = node["description"].as<string>(""),
+                 .path = path});
+        }
+        catch (const YAML::Exception& e)
+        {
+            LG_E("Failed to load test scenario {}: {}", path, e.what());
+        }
+    }
+    if (ec)
+    {
+        LG_E("Failed to read test scenarios from {}: {}",
+             getScenarioDir(),
+             ec.message());
+    }
+    std::sort(scenarios.begin(),
+              scenarios.end(),
+              [](const ScenarioInfo& a, const ScenarioInfo& b)
+              { return a.id < b.id; });
+    return scenarios;
+}
+
 bool SaveManager::getLastSaved(SaveInfo& lastSave)
 {
     vector<SaveInfo> saves;

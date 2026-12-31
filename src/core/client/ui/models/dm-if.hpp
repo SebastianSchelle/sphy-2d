@@ -43,8 +43,10 @@ class DmIf
     ecs::PtrHandle* ptrHandle;
 
     PageEventListener evLoadGame;
+    PageEventListener evScenarios;
 
     void setupMenu();
+    void startScenario(const vector<string>& args);
     void setupTips();
     void setupInteract();
     // void setupLoadGame();

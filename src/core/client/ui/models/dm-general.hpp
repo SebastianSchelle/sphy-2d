@@ -77,18 +77,39 @@ struct DmLoadGame
     }
 };
 
+struct DmScenario
+{
+    widget::Button button;
+    string description;
+    string path;
+
+    static void RegisterType(Rml::DataModelConstructor& constructor)
+    {
+        widget::Button::RegisterType(constructor);
+        if (auto handle = constructor.RegisterStruct<DmScenario>())
+        {
+            handle.RegisterMember("button", &DmScenario::button);
+            handle.RegisterMember("description", &DmScenario::description);
+        }
+    }
+};
+
 struct DmMenu
 {
     bool inGame = false;
     DmLoadGame load;
+    vector<DmScenario> scenarios;
 
     static void RegisterType(Rml::DataModelConstructor& constructor)
     {
         DmLoadGame::RegisterType(constructor);
+        DmScenario::RegisterType(constructor);
+        constructor.RegisterArray<vector<DmScenario>>();
         if (auto handle = constructor.RegisterStruct<DmMenu>())
         {
             handle.RegisterMember("load", &DmMenu::load);
             handle.RegisterMember("ingame", &DmMenu::inGame);
+            handle.RegisterMember("scenarios", &DmMenu::scenarios);
         }
     }
 };

@@ -46,6 +46,9 @@ struct Beam
     vec2 point2;
     ecs::EntityId collExcept;
     gobj::BeamHandle beam;
+    // Currently hit entity and the server time [us] of the first contact
+    ecs::EntityId hitEntity = ecs::EntityId::Invalid();
+    long hitStartTime = 0;
 };
 using BeamHandle = typename con::FreeVec<Beam>::Handle;
 

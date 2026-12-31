@@ -199,7 +199,10 @@ class MainWindow
     void winLoop();
     void startLocalGame(
         const string& path,
-        sphyc::AfterConnectState after = sphyc::AfterConnectState::Game);
+        sphyc::AfterConnectState after = sphyc::AfterConnectState::Game,
+        const string& worldConf = "");
+    /** Leaves the current game, if any, and starts the menu world */
+    void gotoMainMenu();
     void shutdown();
     void shutdownLocalServer();
 
@@ -259,7 +262,8 @@ class MainWindow
     void setupMapCtrl();
     void setupGeneralCtrl();
     void determineUiEnvironment();
-    void startLocalServer(const string& savedir);
+    /** Creates a new world if worldConf is set, else the save is used */
+    void startLocalServer(const string& savedir, const string& worldConf = "");
 
     GLFWwindow* window;
     WindowInfo wInfo;
