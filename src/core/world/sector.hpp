@@ -108,10 +108,17 @@ class Sector
     void visitBroadphaseNodes(
         const con::AABB& aabb,
         std::function<void(const con::AABB&, bool isLeaf)> callback) const;
-    void queryBroadphase(const con::AABB& aabb,
-                         std::function<void(const BpUserData&)> callback);
-    void queryBroadphasePoint(const vec2& point,
-                              std::function<void(const BpUserData&)> callback);
+    /** callback(const BpUserData&), may create, move and destroy objects */
+    template <typename Callback>
+    void queryBroadphase(const con::AABB& aabb, Callback&& callback) const
+    {
+        aabbTree.query(aabb, callback);
+    }
+    template <typename Callback>
+    void queryBroadphasePoint(const vec2& point, Callback&& callback) const
+    {
+        aabbTree.queryPoint(point, callback);
+    }
     void markPlayerSector(bool player);
     void update(float dt, ecs::PtrHandle* ptrHandle);
     bool saveSector(const std::string& savedir);
@@ -144,6 +151,21 @@ class Sector
     inline void addBroadphaseQueryEntity(entt::entity entity)
     {
         broadphaseQueryEntities.push_back(entity);
+    }
+    /**
+     * Checks the entity in the next run of the collision detection, even if it
+     * does not move on its own. Kept while the sector is inactive.
+     */
+    inline void addBroadphaseQueryNextTick(entt::entity entity)
+    {
+        broadphaseQueryNextTick.push_back(entity);
+    }
+    inline void applyBroadphaseQueryNextTick()
+    {
+        broadphaseQueryEntities.insert(broadphaseQueryEntities.end(),
+                                       broadphaseQueryNextTick.begin(),
+                                       broadphaseQueryNextTick.end());
+        broadphaseQueryNextTick.clear();
     }
 #endif
     float getWorldPosX() const
@@ -219,6 +241,7 @@ class Sector
     vector<ecs::EntityId> entitiesToDestroy;
     vector<SingleThreadedTaskFunction> singleThreadedTasks;
     vector<SectorMoveRequest> sectorMoveRequests;
+    vector<entt::entity> broadphaseQueryNextTick;
     con::DynamicAABBTree<BpUserData> aabbTree;
     ai::TaskSystem taskSystem;
 #endif

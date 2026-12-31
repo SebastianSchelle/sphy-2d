@@ -88,7 +88,7 @@ struct Contact
 {
     vec2 normal{};        // unit, direction from collider A → collider B
     float penetration{};  // positive overlap along normal (same units as verts)
-    vec2 point{};  // approximate contact (centroid midpoint); refine later
+    sat2d::ContactPoints contact{};  // where the surfaces touch
 };
 
 struct ContactInfo
@@ -297,7 +297,7 @@ inline std::optional<Contact> collideCollidersWorld(const Collider& c1,
     Contact c;
     c.normal = n;
     c.penetration = pen;
-    c.point = 0.5f * (sat2d::centroid(w1) + sat2d::centroid(w2));
+    c.contact = sat2d::convexContactPoints(w1, w2, n);
     return c;
 }
 
@@ -351,6 +351,10 @@ inline con::AABB calculateAABB(const Transform& transform,
                                const TransformCache& transformCache,
                                const gobj::Collider* colliderDef)
 {
+    if (!colliderDef || colliderDef->vertices.empty())
+    {
+        return {.lower = transform.pos, .upper = transform.pos};
+    }
     con::AABB aabb =
         con::AABB{vec2{1.0e10f, 1.0e10f}, vec2{-1.0e10f, -1.0e10f}};
     const auto& verts = colliderDef->vertices;

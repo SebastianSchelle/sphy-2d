@@ -78,19 +78,6 @@ void Sector::visitBroadphaseNodes(
     aabbTree.visitNodes(aabb, callback);
 }
 
-void Sector::queryBroadphase(const con::AABB& aabb,
-                             std::function<void(const BpUserData&)> callback)
-{
-    aabbTree.query(aabb, callback);
-}
-
-void Sector::queryBroadphasePoint(
-    const vec2& point,
-    std::function<void(const BpUserData&)> callback)
-{
-    aabbTree.queryPoint(point, callback);
-}
-
 void Sector::markPlayerSector(bool player)
 {
     active = player;
@@ -259,6 +246,8 @@ void Sector::objectInitBroadphase(ecs::PtrHandle* ptrHandle,
         }
         moveAabbProxy(broadphase->proxyId, aabb);
         broadphase->fatAABB = aabb;
+        // Could overlap with others at this position without moving
+        addBroadphaseQueryNextTick(entity);
     }
 }
 

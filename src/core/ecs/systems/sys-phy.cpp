@@ -3,6 +3,8 @@
 #include "ptr-handle.hpp"
 #include "sector.hpp"
 #include <algorithm>
+#include <coll-solver.hpp>
+#include <config-manager/config-manager.hpp>
 #include <cmath>
 #include <comp-ident.hpp>
 #include <comp-phy.hpp>
@@ -13,6 +15,8 @@
 #include <sys-collavoid.hpp>
 #include <sys-phy.hpp>
 
+#define CFG_PATH_COLLISION "engine", "physics", "collision"
+
 namespace ecs
 {
 
@@ -22,14 +26,18 @@ const float velDeadband = 0.04f;
 const float rotDeadband = 0.03f;
 const float rotVelDeadband = 0.03f;
 
-// Baumgarte stabilization: bias velocity ~ beta * max(p - slop, 0) / dt
-// (clamped). Applied only on the first solver pass — contact penetration is not
-// recomputed between iterations; repeating full bias + positional split each
-// pass launches bodies (stale penetration × N iterations).
-constexpr float kContactBaumgarte = 0.25f;
-constexpr float kContactPenetrationSlop = 0.005f;
-constexpr float kContactMaxBiasSpeed = 3.0f;
-constexpr int kContactSolverIterations = 5;
+static solver::Params solverParams;
+
+void initCollisions(const cfg::ConfigManager& config)
+{
+    const solver::Params defaults;
+    solverParams = {
+        .friction = CFG_FLOAT(
+            config, defaults.friction, CFG_PATH_COLLISION, "friction"),
+        .maxRotVel = CFG_FLOAT(
+            config, defaults.maxRotVel, CFG_PATH_COLLISION, "max-rot-vel"),
+    };
+}
 
 void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
 {
@@ -628,98 +636,151 @@ static inline void collideWithItem(ecs::PtrHandle* ptrHandle,
     }
 }
 
+/** Pairs which could collide: bounding boxes overlap, layers interact */
+static void findCollisionPairs(world::Sector* sector, PtrHandle* ptrHandle)
+{
+    auto* reg = sector->getRegistry()->getRegistry();
+    auto& pairs = sector->broadphaseCollisions;
+    pairs.clear();
+
+    sector->applyBroadphaseQueryNextTick();
+    // Entities can be added twice: moved and still overlapping from last tick
+    auto& queryEntities = sector->broadphaseQueryEntities;
+    std::sort(queryEntities.begin(), queryEntities.end());
+    queryEntities.erase(std::unique(queryEntities.begin(), queryEntities.end()),
+                        queryEntities.end());
+
+    for (auto entity : queryEntities)
+    {
+        if (!reg->valid(entity)
+            || !reg->all_of<Broadphase, Collider, Flags>(entity))
+        {
+            continue;
+        }
+        const auto& broadphase = reg->get<Broadphase>(entity);
+        if (broadphase.proxyId <= Broadphase::INVALID_PROXY_ID
+            || reg->get<Flags>(entity).hasFlag(Flags::Flag::MovedOrDestroyed))
+        {
+            continue;
+        }
+        const auto layer = reg->get<Collider>(entity).colliderType;
+        const con::AABB aabb = broadphase.fatAABB;
+        sector->queryBroadphase(
+            aabb,
+            [sector, entity, reg, ptrHandle, layer, &aabb, &pairs](
+                const world::BpUserData& data)
+            {
+                if (data.type == world::BpUserType::Item)
+                {
+                    collideWithItem(
+                        ptrHandle, sector, entity, data.data.itemHandle);
+                    return;
+                }
+                const auto other = data.data.ent;
+                if (entity == other || !reg->valid(other)
+                    || !reg->all_of<Broadphase, Collider, Flags>(other))
+                {
+                    return;
+                }
+                // The boxes in the tree are larger than the objects
+                if (!reg->get<Broadphase>(other).fatAABB.overlaps(aabb)
+                    || reg->get<Flags>(other).hasFlag(
+                        Flags::Flag::MovedOrDestroyed)
+                    || !ptrHandle->collisionLayerMat
+                            ->getInteraction(
+                                layer, reg->get<Collider>(other).colliderType)
+                            .enabled)
+                {
+                    return;
+                }
+                pairs.push_back(std::minmax(entity, other));
+            });
+    }
+    // Pairs are found twice if both objects moved
+    std::sort(pairs.begin(), pairs.end());
+    pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
+}
+
+static solver::Body makeSolverBody(entt::registry* reg, entt::entity entity)
+{
+    const auto& transform = reg->get<Transform>(entity);
+    if (auto* phy = reg->try_get<PhysicsBody>(entity))
+    {
+        return solver::Body::dynamic(
+            transform.pos, phy->vel, phy->rotVel, phy->mass, phy->inertia);
+    }
+    return {.pos = transform.pos};
+}
+
+/** Moves an overlapping body, its velocity does not change */
+static void
+moveBody(world::Sector* sector, entt::entity entity, const vec2& move)
+{
+    if (move == vec2(0.0f, 0.0f))
+    {
+        return;
+    }
+    auto* reg = sector->getRegistry()->getRegistry();
+    reg->get<Transform>(entity).pos += move;
+    auto& broadphase = reg->get<Broadphase>(entity);
+    broadphase.fatAABB = broadphase.fatAABB.move(move);
+    sector->moveAabbProxy(broadphase.proxyId, broadphase.fatAABB);
+    // Continue in the next tick, even if both bodies do not move
+    sector->addBroadphaseQueryNextTick(entity);
+}
+
+static void resolveContacts(world::Sector* sector)
+{
+    auto* reg = sector->getRegistry()->getRegistry();
+    thread_local vector<solver::Constraint> constraints;
+    constraints.clear();
+    for (const auto& info : sector->contactInfos)
+    {
+        constraints.emplace_back(makeSolverBody(reg, info.ent1),
+                                 makeSolverBody(reg, info.ent2),
+                                 info.contact.normal,
+                                 info.contact.contact,
+                                 info.restitution,
+                                 solverParams);
+    }
+    solver::solve(constraints);
+
+    for (const auto& info : sector->contactInfos)
+    {
+        const auto* phy1 = reg->try_get<PhysicsBody>(info.ent1);
+        const auto* phy2 = reg->try_get<PhysicsBody>(info.ent2);
+        vec2 move1;
+        vec2 move2;
+        solver::separate(phy1 ? 1.0f / phy1->mass : 0.0f,
+                         phy2 ? 1.0f / phy2->mass : 0.0f,
+                         info.contact.normal,
+                         info.contact.penetration,
+                         move1,
+                         move2);
+        moveBody(sector, info.ent1, move1);
+        moveBody(sector, info.ent2, move2);
+    }
+}
+
 void sysCollisionDetectionImpl(world::Sector* sector,
                                float dt,
                                PtrHandle* ptrHandle)
 {
-    // Query broadphase collisions from aabb tree
     auto* reg = sector->getRegistry()->getRegistry();
-    sector->broadphaseCollisions.clear();
     sector->contactInfos.clear();
-
-    for (auto entity : sector->broadphaseQueryEntities)
-    {
-        if (!reg->valid(entity) || !reg->all_of<Broadphase>(entity))
-        {
-            continue;
-        }
-        auto& broadphase = reg->get<Broadphase>(entity);
-        if (broadphase.proxyId <= Broadphase::INVALID_PROXY_ID)
-        {
-            continue;
-        }
-        sector->queryBroadphase(
-            broadphase.fatAABB,
-            [sector, entity, reg, ptrHandle](const world::BpUserData& data)
-            {
-                if (data.type == world::BpUserType::Ecs)
-                {
-                    auto entityOther = data.data.ent;
-                    if (entity == entityOther)
-                    {
-                        return;
-                    }
-                    if (!reg->valid(entityOther)
-                        || !reg->all_of<Collider>(entityOther))
-                    {
-                        return;
-                    }
-                    auto& flagsMe = reg->get<ecs::Flags>(entity);
-                    auto& flagsOther = reg->get<ecs::Flags>(entityOther);
-                    if (flagsMe.hasFlag(ecs::Flags::Flag::MovedOrDestroyed)
-                        || flagsOther.hasFlag(
-                            ecs::Flags::Flag::MovedOrDestroyed))
-                    {
-                        return;
-                    }
-                    entt::entity lo = entity;
-                    entt::entity hi = entityOther;
-                    if (hi < lo)
-                    {
-                        std::swap(lo, hi);
-                    }
-                    sector->broadphaseCollisions.push_back({lo, hi});
-                }
-                else if (data.type == world::BpUserType::Item)
-                {
-                    auto itemHandle = data.data.itemHandle;
-                    collideWithItem(ptrHandle, sector, entity, itemHandle);
-                }
-            });
-    }
-    // Deduplicate
-    std::sort(sector->broadphaseCollisions.begin(),
-              sector->broadphaseCollisions.end());
-    sector->broadphaseCollisions.erase(
-        std::unique(sector->broadphaseCollisions.begin(),
-                    sector->broadphaseCollisions.end()),
-        sector->broadphaseCollisions.end());
+    findCollisionPairs(sector, ptrHandle);
     for (const auto& collision : sector->broadphaseCollisions)
     {
-        if (!reg->valid(collision.first) || !reg->valid(collision.second))
-        {
-            continue;
-        }
         auto* collider1 = reg->try_get<Collider>(collision.first);
         auto* collider2 = reg->try_get<Collider>(collision.second);
-        if (!collider1 || !collider2)
-        {
-            continue;
-        }
-
-        auto& Interaction = ptrHandle->collisionLayerMat->getInteraction(
-            collider1->colliderType, collider2->colliderType);
-        if (!Interaction.enabled)
-        {
-            continue;
-        }
 
         const ecs::EntityId* exceptEntity1 =
             (ecs::EntityId*)&collider1->exceptEntity;
         if (*exceptEntity1 != ecs::EntityId::Invalid())
         {
             auto except = ptrHandle->registryMapping->getEntity(*exceptEntity1);
-            if (except && except->entity == collision.second)
+            if (except && except->sectorId == sector->getId()
+                && except->entity == collision.second)
             {
                 continue;
             }
@@ -729,7 +790,8 @@ void sysCollisionDetectionImpl(world::Sector* sector,
         if (*exceptEntity2 != ecs::EntityId::Invalid())
         {
             auto except = ptrHandle->registryMapping->getEntity(*exceptEntity2);
-            if (except && except->entity == collision.first)
+            if (except && except->sectorId == sector->getId()
+                && except->entity == collision.first)
             {
                 continue;
             }
@@ -768,87 +830,8 @@ void sysCollisionDetectionImpl(world::Sector* sector,
             }
         }
     }
-    for (int i = 0; i < kContactSolverIterations; ++i)
-    {
-        for (const auto& contactInfo : sector->contactInfos)
-        {
-            auto& contact = contactInfo.contact;
-            auto* phy1 = reg->try_get<PhysicsBody>(contactInfo.ent1);
-            auto* phy2 = reg->try_get<PhysicsBody>(contactInfo.ent2);
-            auto& transform1 = reg->get<Transform>(contactInfo.ent1);
-            auto& transform2 = reg->get<Transform>(contactInfo.ent2);
-
-            // One-shot projection: penetration in contact is from
-            // the pre-solve narrowphase pass only; do not re-apply
-            // per iter.
-            if (i == 0)
-            {
-                const vec2 correction =
-                    contact.normal * contact.penetration * 0.5f;
-                if (phy1)
-                {
-                    transform1.pos -= correction;
-                }
-                if (phy2)
-                {
-                    transform2.pos += correction;
-                }
-            }
-            vec2 vel1 = vec2(0.0f, 0.0f);
-            float mass1 = 100000.0f;
-            if (phy1)
-            {
-                vel1 = phy1->vel;
-                mass1 = phy1->mass;
-            }
-            vec2 vel2 = vec2(0.0f, 0.0f);
-            float mass2 = 100000.0f;
-            if (phy2)
-            {
-                vel2 = phy2->vel;
-                mass2 = phy2->mass;
-            }
-
-            const vec2 rv = vel2 - vel1;
-            const float velAlongNormal = glm::dot(rv, contact.normal);
-
-            const float invMass1 = 1.0f / mass1;
-            const float invMass2 = 1.0f / mass2;
-            const float denom = invMass1 + invMass2;
-            if (denom < 1e-12f)
-            {
-                continue;
-            }
-
-            float penBias = 0.0f;
-            if (i == 0 && contact.penetration > kContactPenetrationSlop)
-            {
-                const float invDt = dt > 1e-8f ? 1.0f / dt : 0.0f;
-                penBias = kContactBaumgarte * invDt
-                          * (contact.penetration - kContactPenetrationSlop);
-                penBias = std::min(penBias, kContactMaxBiasSpeed);
-            }
-
-            const float e = contactInfo.restitution;
-            float jN = 0.0f;
-            if (velAlongNormal < 0.0f)
-            {
-                jN = -(1.0f + e) * velAlongNormal;
-            }
-            const float j = (jN + penBias) / denom;
-            const vec2 impulse = contact.normal * j;
-            if (phy1)
-            {
-                phy1->vel -= impulse * invMass1;
-            }
-            if (phy2)
-            {
-                phy2->vel += impulse * invMass2;
-            }
-        }
-    }
+    resolveContacts(sector);
 }
-
 
 void sysAnchorFixedImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
 {

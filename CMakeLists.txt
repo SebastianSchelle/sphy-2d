@@ -187,6 +187,27 @@ target_include_directories(
 )
 
 add_executable(
+    test-collision
+    test/test-collision.cpp
+)
+target_link_libraries(
+    test-collision
+    PRIVATE
+    helper
+    ${TEST_LIBS}
+)
+target_include_directories(
+    test-collision
+    PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/helper
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/networking
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ecs/systems
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/bitsery/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/glm
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/entt/src
+)
+
+add_executable(
     test-client-sync
     test/test-client-sync.cpp
 )
@@ -236,5 +257,6 @@ target_include_directories(
 include(GoogleTest)
 gtest_discover_tests(test-shelf-allocator)
 gtest_discover_tests(test-coll-sweep)
+gtest_discover_tests(test-collision)
 gtest_discover_tests(test-client-sync)
 gtest_discover_tests(test-world-setup)

@@ -176,6 +176,10 @@ void sysProjPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                 [slot, sector, &ret, ptrHandle, &trans, &projectile, handle](
                     const world::BpUserData& data)
                 {
+                    if (ret == con::FreeVecForeachRet::DESTROY)
+                    {
+                        return;  // hits only one object
+                    }
                     if (data.type == world::BpUserType::Ecs)
                     {
                         auto other = data.data.ent;
@@ -430,7 +434,8 @@ void sysItemPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                             // todo: For now don't care about ecs collision
                             // when moving
                             auto other = data.data.ent;
-                            if (slot && other == slot->entity)
+                            if (slot && other == slot->entity
+                                && slot->sectorId == sector->getId())
                             {
                                 return;
                             }

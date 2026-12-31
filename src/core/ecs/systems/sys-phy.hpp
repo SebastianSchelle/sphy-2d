@@ -10,6 +10,9 @@
 namespace ecs
 {
 
+/** Loads the parameters of the collision response */
+void initCollisions(const cfg::ConfigManager& config);
+
 void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle);
 
 const System sysMoveCtrl = {.name = "sysMoveCtrl",

@@ -1,12 +1,12 @@
 #ifndef AABB_TREE_HPP
 #define AABB_TREE_HPP
 
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <glm/glm.hpp>
 #include <limits>
 #include <optional>
-#include <stack>
 #include <std-inc.hpp>
 #include <vector>
 
@@ -224,61 +224,23 @@ template <typename T> class DynamicAABBTree
         insertLeaf(node);
     }
 
-    template <typename Callback> void query(const AABB& box, Callback cb) const
+    /**
+     * Calls cb(const T&) for every proxy which overlaps box. cb is allowed to
+     * create, move and destroy proxies, the result is from before the query.
+     */
+    template <typename Callback>
+    void query(const AABB& box, Callback&& cb) const
     {
-        if (root == -1)
-            return;
-
-        std::stack<int> stack;
-        stack.push(root);
-
-        while (!stack.empty())
-        {
-            int node = stack.top();
-            stack.pop();
-
-            if (!nodes[node].box.overlaps(box))
-                continue;
-
-            if (nodes[node].isLeaf())
-            {
-                cb(nodes[node].id);
-            }
-            else
-            {
-                stack.push(nodes[node].left);
-                stack.push(nodes[node].right);
-            }
-        }
+        queryIf([&box](const AABB& node) { return node.overlaps(box); }, cb);
     }
 
+    /** See query */
     template <typename Callback>
-    void queryPoint(const vec2& point, Callback cb) const
+    void queryPoint(const vec2& point, Callback&& cb) const
     {
-        if (root == -1)
-            return;
-
-        std::stack<int> stack;
-        stack.push(root);
-
-        while (!stack.empty())
-        {
-            int node = stack.top();
-            stack.pop();
-
-            if (!nodes[node].box.containsPoint(point))
-                continue;
-
-            if (nodes[node].isLeaf())
-            {
-                cb(nodes[node].id);
-            }
-            else
-            {
-                stack.push(nodes[node].left);
-                stack.push(nodes[node].right);
-            }
-        }
+        queryIf([&point](const AABB& node)
+                { return node.containsPoint(point); },
+                cb);
     }
 
     /** Like query, but visits inner nodes too: cb(const AABB&, bool isLeaf) */
@@ -307,6 +269,80 @@ template <typename T> class DynamicAABBTree
     }
 
   private:
+    /** Does not allocate for the usual number of elements */
+    template <typename E, size_t N> class InlineStack
+    {
+      public:
+        void push(const E& element)
+        {
+            if (count < N)
+            {
+                local[count] = element;
+            }
+            else
+            {
+                overflow.push_back(element);
+            }
+            ++count;
+        }
+        E pop()
+        {
+            --count;
+            if (count < N)
+            {
+                return local[count];
+            }
+            const E element = overflow.back();
+            overflow.pop_back();
+            return element;
+        }
+        const E& operator[](size_t i) const
+        {
+            return i < N ? local[i] : overflow[i - N];
+        }
+        size_t size() const
+        {
+            return count;
+        }
+
+      private:
+        std::array<E, N> local;
+        std::vector<E> overflow;
+        size_t count = 0;
+    };
+
+    template <typename Overlaps, typename Callback>
+    void queryIf(const Overlaps& overlaps, Callback& cb) const
+    {
+        if (root == -1)
+            return;
+
+        InlineStack<int, 64> stack;
+        InlineStack<T, 64> found;
+        stack.push(root);
+        while (stack.size() > 0)
+        {
+            const Node& node = nodes[stack.pop()];
+            if (!overlaps(node.box))
+                continue;
+
+            if (node.isLeaf())
+            {
+                found.push(node.id);
+            }
+            else
+            {
+                stack.push(node.left);
+                stack.push(node.right);
+            }
+        }
+        // Only now, the callback may change the tree
+        for (size_t i = 0; i < found.size(); ++i)
+        {
+            cb(found[i]);
+        }
+    }
+
     std::vector<Node> nodes;
     int root = -1;
     int freeList = -1;

@@ -41,12 +41,13 @@ struct Asteroid
         auto* colliderData =
             ptrHandle->modManager->getColliderLib().getItem(asteroid->collider);
         vec2 extends = smath::colliderLocalExtents(colliderData->vertices);
-        float inertia =
-            smath::approximateInertia(asteroid->volume, extends.x, extends.y);
+        const float mass = asteroid->volume * 3000.0f;
+        const float inertia =
+            smath::approximateInertia(mass, extends.x, extends.y);
         OBJB_GUARD(
             Physics::build(ptrHandle,
                            params,
-                           ecs::PhysicsBody{.mass = asteroid->volume * 3000.0f,
+                           ecs::PhysicsBody{.mass = mass,
                                             .vel = vec2(0.0f, 0.0f),
                                             .acc = vec2(0.0f, 0.0f),
                                             .inertia = inertia,

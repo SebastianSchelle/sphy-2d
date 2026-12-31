@@ -770,6 +770,46 @@ inline bool pointInConvex(const vec2& p, const std::vector<vec2>& poly)
     return true;
 }
 
+/** Counterclockwise, without duplicate vertices and vertices inside edges */
+inline std::vector<vec2> convexHull(std::vector<vec2> points)
+{
+    std::sort(points.begin(),
+              points.end(),
+              [](const vec2& a, const vec2& b)
+              { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+    points.erase(std::unique(points.begin(), points.end()), points.end());
+    if (points.size() < 3)
+    {
+        return points;
+    }
+    std::vector<vec2> hull;
+    const auto add = [&hull](const vec2& p, size_t minSize)
+    {
+        while (hull.size() > minSize)
+        {
+            const vec2 a = hull[hull.size() - 2];
+            const vec2 b = hull.back();
+            if ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) > 0.0f)
+            {
+                break;
+            }
+            hull.pop_back();
+        }
+        hull.push_back(p);
+    };
+    for (const vec2& p : points)  // lower side
+    {
+        add(p, 1);
+    }
+    const size_t lower = hull.size();
+    for (size_t i = points.size() - 1; i-- > 0;)  // upper side
+    {
+        add(points[i], lower);
+    }
+    hull.pop_back();  // same as the first
+    return hull;
+}
+
 inline float convexPolygonArea(const std::vector<vec2>& poly)
 {
     const size_t n = poly.size();
@@ -868,20 +908,17 @@ inline bool convexConvexMTV(const std::vector<vec2>& a,
     constexpr float kEpsLenSq = 1e-12f;
     constexpr float kEpsSep = 1e-6f;
 
-    const vec2 cA = centroid(a);
-    const vec2 cB = centroid(b);
-
     float minOverlap = std::numeric_limits<float>::max();
     vec2 bestN(1.0f, 0.0f);
 
-    const auto considerAxes = [&](const std::vector<vec2>& polyA,
-                                  const std::vector<vec2>& polyB) -> bool
+    // Edge normals of poly are the possible axes
+    const auto considerAxes = [&](const std::vector<vec2>& poly) -> bool
     {
-        const size_t n = polyA.size();
+        const size_t n = poly.size();
         for (size_t i = 0; i < n; ++i)
         {
-            const vec2& v0 = polyA[i];
-            const vec2& v1 = polyA[(i + 1) % n];
+            const vec2& v0 = poly[i];
+            const vec2& v1 = poly[(i + 1) % n];
             const vec2 edge = v1 - v0;
             const vec2 axis(-edge.y, edge.x);
             const float lenSq = glm::dot(axis, axis);
@@ -895,9 +932,13 @@ inline bool convexConvexMTV(const std::vector<vec2>& a,
             float amax;
             float bmin;
             float bmax;
-            projectOntoAxis(polyA, unitAxis, amin, amax);
-            projectOntoAxis(polyB, unitAxis, bmin, bmax);
-            const float ov = std::min(amax, bmax) - std::max(amin, bmin);
+            projectOntoAxis(a, unitAxis, amin, amax);
+            projectOntoAxis(b, unitAxis, bmin, bmax);
+            // Distance to push b out of a, along and against the axis. Also
+            // correct if one polygon is completely inside of the other.
+            const float along = amax - bmin;
+            const float against = bmax - amin;
+            const float ov = std::min(along, against);
             if (ov < kEpsSep)
             {
                 return false;
@@ -905,13 +946,13 @@ inline bool convexConvexMTV(const std::vector<vec2>& a,
             if (ov < minOverlap)
             {
                 minOverlap = ov;
-                bestN = unitAxis;
+                bestN = along <= against ? unitAxis : -unitAxis;
             }
         }
         return true;
     };
 
-    if (!considerAxes(a, b) || !considerAxes(b, a))
+    if (!considerAxes(a) || !considerAxes(b))
     {
         return false;
     }
@@ -921,14 +962,134 @@ inline bool convexConvexMTV(const std::vector<vec2>& a,
         return false;
     }
 
-    if (glm::dot(bestN, cB - cA) < 0.0f)
-    {
-        bestN = -bestN;
-    }
-
     outNormalAToB = bestN;
     outPenetration = minOverlap;
     return true;
+}
+
+struct ContactPoints
+{
+    vec2 points[2];
+    int count = 0;
+};
+
+struct ContactEdge
+{
+    vec2 v0;
+    vec2 v1;
+    vec2 support;  // vertex furthest along the search direction
+};
+
+/** Edge which faces dir. Works for any winding and duplicate vertices. */
+inline ContactEdge findContactEdge(const std::vector<vec2>& poly,
+                                   const vec2& dir)
+{
+    const size_t n = poly.size();
+    size_t best = 0;
+    float bestDist = glm::dot(poly[0], dir);
+    for (size_t i = 1; i < n; ++i)
+    {
+        const float dist = glm::dot(poly[i], dir);
+        if (dist > bestDist)
+        {
+            bestDist = dist;
+            best = i;
+        }
+    }
+    const vec2 support = poly[best];
+    // Of both adjacent edges, take the one more perpendicular to dir
+    ContactEdge edge{.v0 = support, .v1 = support, .support = support};
+    float bestSlope = std::numeric_limits<float>::max();
+    for (const size_t step : {size_t(1), n - 1})
+    {
+        size_t i = best;
+        for (size_t k = 1; k < n; ++k)
+        {
+            i = (i + step) % n;
+            const vec2 diff = poly[i] - support;
+            const float len2 = glm::dot(diff, diff);
+            if (len2 < 1e-8f)
+            {
+                continue;  // duplicate vertex
+            }
+            const float slope =
+                std::fabs(glm::dot(diff, dir)) * glm::inversesqrt(len2);
+            if (slope < bestSlope)
+            {
+                bestSlope = slope;
+                edge.v1 = poly[i];
+            }
+            break;
+        }
+    }
+    return edge;
+}
+
+/**
+ * Points where two overlapping convex polygons touch: one if a corner hits, two
+ * if edges lie on each other. normal: result of convexConvexMTV.
+ */
+inline ContactPoints convexContactPoints(const std::vector<vec2>& a,
+                                         const std::vector<vec2>& b,
+                                         const vec2& normal)
+{
+    const ContactEdge edgeA = findContactEdge(a, normal);
+    const ContactEdge edgeB = findContactEdge(b, -normal);
+    const vec2 lenA = edgeA.v1 - edgeA.v0;
+    const vec2 lenB = edgeB.v1 - edgeB.v0;
+    const float dA = glm::dot(lenA, lenA);
+    const float dB = glm::dot(lenB, lenB);
+    if (dA < 1e-8f || dB < 1e-8f)
+    {
+        return {.points = {edgeB.support}, .count = 1};
+    }
+
+    // Reference: edge which is more perpendicular to the normal. The edge of
+    // the other polygon is clipped to it.
+    const bool refIsA = std::fabs(glm::dot(lenA, normal)) * std::sqrt(dB)
+                        <= std::fabs(glm::dot(lenB, normal)) * std::sqrt(dA);
+    const ContactEdge& ref = refIsA ? edgeA : edgeB;
+    const ContactEdge& inc = refIsA ? edgeB : edgeA;
+    const vec2 outward = refIsA ? normal : -normal;
+    const vec2 along = glm::normalize(ref.v1 - ref.v0);
+    const float lo = glm::dot(ref.v0, along);
+    const float hi = glm::dot(ref.v1, along);
+
+    const float s0 = glm::dot(inc.v0, along);
+    const float s1 = glm::dot(inc.v1, along);
+    float t0 = 0.0f;
+    float t1 = 1.0f;
+    if (std::fabs(s1 - s0) > 1e-6f)
+    {
+        const float tLo = (lo - s0) / (s1 - s0);
+        const float tHi = (hi - s0) / (s1 - s0);
+        t0 = std::max(t0, std::min(tLo, tHi));
+        t1 = std::min(t1, std::max(tLo, tHi));
+    }
+    ContactPoints res;
+    if (t0 <= t1)
+    {
+        const float surface = glm::dot(ref.support, outward);
+        for (const float t : {t0, t1})
+        {
+            const vec2 p = inc.v0 + (inc.v1 - inc.v0) * t;
+            // Only the part which is below the reference surface
+            if (glm::dot(p, outward) <= surface + 1e-4f)
+            {
+                res.points[res.count++] = p;
+            }
+        }
+        if (res.count == 2)
+        {
+            const vec2 diff = res.points[1] - res.points[0];
+            res.count = glm::dot(diff, diff) < 1e-6f ? 1 : 2;
+        }
+    }
+    if (res.count == 0)
+    {
+        res.points[res.count++] = inc.support;
+    }
+    return res;
 }
 
 inline bool convexConvex(const std::vector<vec2>& a, const std::vector<vec2>& b)

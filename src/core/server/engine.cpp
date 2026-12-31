@@ -108,6 +108,7 @@ Engine::Engine(const sphy::CmdLinOptionsServer& options,
     };
 
     ecs::initCollAvoid(config);
+    ecs::initCollisions(config);
 
     updThreads = std::clamp(updThreads, 1, 16);
     workDistributor.init(updThreads);

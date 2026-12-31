@@ -835,10 +835,11 @@ ecs::EntityId EntitySpawner::spawnAsteroid(uint32_t sectorId,
         LG_E("Collider data for {} not found",
              asteroid->collider.toGenericHandle());
     }
-    float inertia =
-        smath::approximateInertia(asteroid->volume, extends.x, extends.y);
+    const float mass = asteroid->volume * 3000.0f;
+    const float inertia =
+        smath::approximateInertia(mass, extends.x, extends.y);
     addPhysicsBody(ent,
-                   ecs::PhysicsBody{.mass = asteroid->volume * 3000.0f,
+                   ecs::PhysicsBody{.mass = mass,
                                     .vel = vec2(0.0f, 0.0f),
                                     .acc = vec2(0.0f, 0.0f),
                                     .inertia = inertia,
