@@ -14,6 +14,7 @@
 #include <client-pool-obj.hpp>
 #include <client-registry.hpp>
 #include <control-def.hpp>
+#include <debug-overlay.hpp>
 #include <exchange-sequence.hpp>
 #include <net-shared.hpp>
 #include <obj-pool-client.hpp>
@@ -145,8 +146,8 @@ class Model
     drawMap(gfx::RenderEngine& renderer, const glm::vec4& viewRect, float zoom);
     void drawMap(gfx::RenderEngine& renderer);
     void drawThirdPerson(gfx::RenderEngine& renderer);
-    void setOverlayEnabled(const std::string& overlay, bool enabled);
-    bool isAabbTreeOverlayEnabled() const;
+    /** Selects the debug overlays, subscribes to them if necessary */
+    void setOverlays(dbgdraw::Overlays enabled);
     void sendCmdToServer(const std::string& command);
     void checkVersion(const net::ConnectData& connectData,
         AfterConnectState after);
@@ -278,11 +279,9 @@ class Model
                            bitsery::Deserializer<InputAdapter>& cmddes,
                            long frametime)> clb);
     void notifyReady();
-    void handleGetAabbTreeResp(bitsery::Deserializer<InputAdapter>& cmddes,
-                               size_t dataEndPos);
     void handleActiveEntitySwitched(bitsery::Deserializer<InputAdapter>& cmddes,
                                     size_t dataEndPos);
-    void drawOverlayAABBs(gfx::RenderEngine& renderer, float zoom);
+    void sendOverlaySubscription();
     bool shouldDrawRealtime(gfx::RenderEngine& renderer);
     /** Checks collider (realtime) or map icon. Sets clitr if hit. */
     bool hitTestEntity(gfx::RenderEngine& renderer,
@@ -313,8 +312,8 @@ class Model
                            const vector<RealtimeDrawBounds>& drawBounds);
     void drawRealtimeAsteroids(gfx::RenderEngine& renderer,
                                const vector<RealtimeDrawBounds>& drawBounds);
-    void drawRealtimeCollavoids(gfx::RenderEngine& renderer,
-                                const vector<RealtimeDrawBounds>& drawBounds);
+    void drawColliders(gfx::RenderEngine& renderer,
+                       const vector<RealtimeDrawBounds>& drawBounds);
     void drawTexture(gfx::RenderEngine& renderer,
                      const GenericHandle texture,
                      float rot,
@@ -366,11 +365,9 @@ class Model
         selectedEntities;  // todo: sorted with proper binary search enabled??
     ecs::EntityId clickedEntity;
 
-    uint32_t aabbSector;
-    std::vector<con::AABB> aabbs;
-    bool overlayAabbTreeEnabled = false;
+    dbgdraw::Overlays overlays = dbgdraw::NoOverlays;
+    DebugOverlay debugOverlay;
 
-    long lastGetAabbTree;
     long lastReqAllComponents;
     long lastFastCliServ;
     long lastTSync;
@@ -381,7 +378,6 @@ class Model
     float realtimeZoomThr;
     long mapDelay;
 
-    vector<vec3> dbgCollAvoidBp;
     vector<uint32_t> activeSectors;
     long frametime;
     long rendertime;

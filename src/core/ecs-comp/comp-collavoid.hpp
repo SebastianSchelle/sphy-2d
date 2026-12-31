@@ -12,7 +12,7 @@ struct CollAvoid
     static constexpr string NAME = "coll-avoid";
 
     bool active = true;
-    uint32_t nextRunFrame;
+    uint32_t nextRunFrame = 0;
 };
 
 #define SER_COLL_AVOID                                                         \

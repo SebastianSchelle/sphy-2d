@@ -10,6 +10,7 @@
 #include <comp-struct.hpp>
 #include <engine.hpp>
 #include <optional>
+#include <sys-collavoid.hpp>
 #include <sys-phy.hpp>
 
 namespace ecs
@@ -317,6 +318,9 @@ void sysPhyThrustImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
 void sysPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
 {
     auto* reg = sector->getRegistry()->getRegistry();
+    const float fastSpd = getSweepParams().cone;
+    // Rebuilt every frame, read by sysCollAvoid in the next one
+    sector->fastBodies.clear();
     reg->view<EntityId,
               SectorId,
               Transform,
@@ -324,13 +328,13 @@ void sysPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
               PhysicsBody,
               Broadphase>()
         .each(
-            [ptrHandle, dt, reg, sector](auto entity,
-                                         auto& entityId,
-                                         auto& sectorId,
-                                         auto& transform,
-                                         auto& transformCache,
-                                         auto& physicsBody,
-                                         auto& broadphase)
+            [ptrHandle, dt, reg, sector, fastSpd](auto entity,
+                                                  auto& entityId,
+                                                  auto& sectorId,
+                                                  auto& transform,
+                                                  auto& transformCache,
+                                                  auto& physicsBody,
+                                                  auto& broadphase)
             {
                 physicsBody.acc += -ptrHandle->linDrag * physicsBody.vel;
                 physicsBody.rotAcc +=
@@ -374,6 +378,13 @@ void sysPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                     }
                     broadphase.fatAABB = newAabb;
                     sector->addBroadphaseQueryEntity(entity);
+                    if (glm::dot(physicsBody.vel, physicsBody.vel)
+                        > fastSpd * fastSpd)
+                    {
+                        sector->fastBodies.push_back({.id = entityId,
+                                                      .aabb = newAabb,
+                                                      .vel = physicsBody.vel});
+                    }
                 }
 
                 // Check for sector switch

@@ -1043,16 +1043,13 @@ void MainWindow::updateDebugDataModel(float deltaTimeSec, bool ptrOverUi)
         model.getTimeSyncData().serverLatency / 1.0e6f;
     debugData.connectionData.serverTimeOffset =
         model.getTimeSyncData().serverOffset / 1.0e6f;
-    const bool modelAabbOverlayEnabled = model.isAabbTreeOverlayEnabled();
-    if (debugData.overlayData.enableAabbTree != modelAabbOverlayEnabled)
-    {
-        model.setOverlayEnabled("aabb-tree",
-                                debugData.overlayData.enableAabbTree);
-    }
-    else
-    {
-        debugData.overlayData.enableAabbTree = modelAabbOverlayEnabled;
-    }
+    const auto& overlayData = debugData.overlayData;
+    dbgdraw::Overlays overlays = dbgdraw::NoOverlays;
+    overlays |= overlayData.enableAabbTree ? dbgdraw::BroadphaseTree : 0;
+    overlays |= overlayData.enableColliders ? dbgdraw::Colliders : 0;
+    overlays |= overlayData.enableSweepBoxes ? dbgdraw::SweepBoxes : 0;
+    overlays |= overlayData.enableCollPrediction ? dbgdraw::CollPrediction : 0;
+    model.setOverlays(overlays);
     debugData.viewData.sectorOffsetX = renderEngine.getSectorOffsetX();
     debugData.viewData.sectorOffsetY = renderEngine.getSectorOffsetY();
 
@@ -1258,6 +1255,12 @@ void MainWindow::setupDataModelDebug()
         {
             md_handle.RegisterMember("enableAabbTree",
                                      &UiDbgOverlayData::enableAabbTree);
+            md_handle.RegisterMember("enableColliders",
+                                     &UiDbgOverlayData::enableColliders);
+            md_handle.RegisterMember("enableSweepBoxes",
+                                     &UiDbgOverlayData::enableSweepBoxes);
+            md_handle.RegisterMember("enableCollPrediction",
+                                     &UiDbgOverlayData::enableCollPrediction);
         }
         debugConstructor.Bind("overlayData", &debugData.overlayData);
 

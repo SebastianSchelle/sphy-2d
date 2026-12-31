@@ -19,7 +19,7 @@ namespace Dbg
 {
 typedef uint16_t Flags;
 constexpr Flags None = 0;
-constexpr Flags enCollAvoidInfo = 0x0001;
+constexpr Flags enDebugDraw = 0x0001;
 constexpr Flags enConsole = 0x0002;
 }  // namespace Dbg
 
@@ -87,6 +87,8 @@ class ClientInfo
     long lastClientUpdRealtime;
     long lastClientUpdMap;
     long lastClientUpdGeneral;
+    long lastClientUpdDebug = 0;
+    uint16_t dbgOverlays = 0;  // subscribed overlays, see debug-draw.hpp
     ThirdPersonControl thirdPersonControl;
 
     void addWorkFunction(work::WorkFunction workFunction)

@@ -1,5 +1,6 @@
 #include "aabb-tree.hpp"
 #include "comp-ai.hpp"
+#include "comp-collavoid.hpp"
 #include "comp-tag.hpp"
 #include "entt/entity/fwd.hpp"
 #include "free-vector.hpp"
@@ -70,9 +71,11 @@ void Sector::moveAabbProxy(int32_t proxyId, con::AABB& newAabb)
     aabbTree.moveProxy(proxyId, newAabb);
 }
 
-void Sector::getAllAABBs(std::vector<con::AABB>& aabbs) const
+void Sector::visitBroadphaseNodes(
+    const con::AABB& aabb,
+    std::function<void(const con::AABB&, bool isLeaf)> callback) const
 {
-    aabbTree.getAllAABBs(aabbs);
+    aabbTree.visitNodes(aabb, callback);
 }
 
 void Sector::queryBroadphase(const con::AABB& aabb,
@@ -216,6 +219,12 @@ bool Sector::migrateObject(ecs::PtrHandle* ptrHandle, ecs::EntityId entityId)
         return false;
     }
     objectInitBroadphase(ptrHandle, newSlot->entity);
+
+    // Predictions stayed in the old sector, calculate them again immediately
+    if (auto* collAvoid = newReg->try_get<ecs::CollAvoid>(newSlot->entity))
+    {
+        collAvoid->nextRunFrame = 0;
+    }
 
     return res;
 }

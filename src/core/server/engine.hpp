@@ -3,6 +3,7 @@
 
 #include "comp-ident.hpp"
 #include "comp-struct.hpp"
+#include "debug-stream.hpp"
 #include "ecs.hpp"
 #include "entity-spawner.hpp"
 #include "lib-modules.hpp"
@@ -111,9 +112,6 @@ class Engine
     void broadcastEntityToClients(ecs::EntityId entityId);
     void broadcastEntityDestructionToClients(ecs::EntityId entityId);
 
-    void debugSendCollAvoidInfo(ecs::EntityId entId,
-                                const vector<vec3>& bpQuads);
-
   private:
     void engineLoop();
     void startFromFolder();
@@ -149,8 +147,7 @@ class Engine
         size_t junkSize,
         std::function<void(bitsery::Serializer<OutputAdapter>& ser,
                            T&,
-                           typename con::FreeVec<T>::Handle handle)> serClb,
-        uint16_t clearCmd = 0);
+                           typename con::FreeVec<T>::Handle handle)> serClb);
     void runConnectedClientWorkSequencers();
     void handleTcpDisconnect(net::TcpConnection* conn,
                              def::ClientInfoHandle disconnectedHandle);
@@ -164,7 +161,6 @@ class Engine
     void populateWorld();
     void populateMenuWorld();
     void populateTestWorld();
-    void handleGetAabbTree(uint32_t sectorId, net::TcpConnection* conn);
     void handleThirdPersonControl(def::ClientInfo* clientInfo,
                                   net::TcpConnection* conn);
     void markPlayerSectors();
@@ -226,6 +222,8 @@ class Engine
     long intMap;
     long intGeneral;
     long intRealtime;
+    long intDebug;
+    DebugStream debugStream;
 
     ecs::CollisionLayerMat collisionLayerMat;
 

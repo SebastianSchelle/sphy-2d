@@ -24,6 +24,7 @@ set(CLIENT_INC_PUBLIC
 set(CLIENT_SOURCES
     client.cpp
     model.cpp
+    debug-overlay.cpp
     main.cpp
     save-manager.cpp
     win/main-window.cpp

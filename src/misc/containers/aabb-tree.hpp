@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <glm/glm.hpp>
 #include <limits>
+#include <optional>
 #include <stack>
 #include <std-inc.hpp>
 #include <vector>
@@ -93,6 +94,42 @@ struct AABB
     {
         return vec2((lower.x + upper.x) / 2.0f, (lower.y + upper.y) / 2.0f);
     }
+
+    /**
+     * First time in [0, tMax] at which a and b touch, if b moves with relVel
+     * relative to a.
+     */
+    static std::optional<float> timeToOverlap(const AABB& a,
+                                              const AABB& b,
+                                              const vec2& relVel,
+                                              float tMax)
+    {
+        float tEnter = 0.0f;
+        float tExit = tMax;
+        for (int i = 0; i < 2; ++i)
+        {
+            // Overlap on this axis: distLo <= relVel * t <= distHi
+            const float distLo = a.lower[i] - b.upper[i];
+            const float distHi = a.upper[i] - b.lower[i];
+            if (std::abs(relVel[i]) < 1e-6f)
+            {
+                if (distLo > 0.0f || distHi < 0.0f)
+                {
+                    return std::nullopt;
+                }
+                continue;
+            }
+            const float t1 = distLo / relVel[i];
+            const float t2 = distHi / relVel[i];
+            tEnter = std::max(tEnter, std::min(t1, t2));
+            tExit = std::min(tExit, std::max(t1, t2));
+        }
+        if (tEnter > tExit)
+        {
+            return std::nullopt;
+        }
+        return tEnter;
+    }
 };
 
 
@@ -123,7 +160,7 @@ template <typename T> class DynamicAABBTree
         allocateNode();  // root placeholder
     }
 
-    int createProxy(AABB& box, const T& id)
+    int createProxy(AABB box, const T& id)
     {
         box.fatten(fatMargin);
         int node = allocateNode();
@@ -244,25 +281,27 @@ template <typename T> class DynamicAABBTree
         }
     }
 
-    void getAllAABBs(std::vector<AABB>& aabbs) const
+    /** Like query, but visits inner nodes too: cb(const AABB&, bool isLeaf) */
+    template <typename Callback>
+    void visitNodes(const AABB& box, Callback cb) const
     {
-        aabbs.clear();
         if (root == -1)
             return;
 
-        std::stack<int> stack;
-        stack.push(root);
-
+        std::vector<int> stack{root};
         while (!stack.empty())
         {
-            int node = stack.top();
-            stack.pop();
+            const Node& node = nodes[stack.back()];
+            stack.pop_back();
 
-            aabbs.push_back(nodes[node].box);
-            if (!nodes[node].isLeaf())
+            if (!node.box.overlaps(box))
+                continue;
+
+            cb(node.box, node.isLeaf());
+            if (!node.isLeaf())
             {
-                stack.push(nodes[node].left);
-                stack.push(nodes[node].right);
+                stack.push_back(node.left);
+                stack.push_back(node.right);
             }
         }
     }

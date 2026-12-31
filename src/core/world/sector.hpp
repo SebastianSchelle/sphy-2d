@@ -50,6 +50,24 @@ struct BpUserData
     BpUserType type = BpUserType::Ecs;
     BpUserDataUnion data = {.ent = entt::null};
 };
+
+/** Body which is too fast to be found by the collision avoidance sweep */
+struct FastBody
+{
+    ecs::EntityId id;
+    con::AABB aabb;
+    vec2 vel;
+};
+
+/** Expected collision if both objects keep their velocity */
+struct CollPrediction
+{
+    entt::entity entity;  // predicting ship, in the registry of the sector
+    ecs::EntityId self;
+    ecs::EntityId other;
+    float time;           // time until first contact [s]
+    vec2 pos;             // center of the predicting ship at first contact
+};
 #endif
 
 class Sector
@@ -87,7 +105,9 @@ class Sector
     void moveAabbProxy(int32_t proxyId, con::AABB& newAabb);
     void destroyBroadphaseProxy(ecs::Broadphase* broadphase);
     void destroyBroadphaseProxyId(int32_t proxyId);
-    void getAllAABBs(std::vector<con::AABB>& aabbs) const;
+    void visitBroadphaseNodes(
+        const con::AABB& aabb,
+        std::function<void(const con::AABB&, bool isLeaf)> callback) const;
     void queryBroadphase(const con::AABB& aabb,
                          std::function<void(const BpUserData&)> callback);
     void queryBroadphasePoint(const vec2& point,
@@ -172,20 +192,19 @@ class Sector
 #endif
 
     std::vector<std::pair<entt::entity, entt::entity>> broadphaseCollisions;
-    std::vector<std::pair<entt::entity, entt::entity>> collAvoidanceBroadphase;
     std::vector<entt::entity> broadphaseQueryEntities;
     vector<ecs::ContactInfo> contactInfos;
 #ifdef CLIENT
     opool::OpoolClient<opool::ProjClient> projectiles;
     opool::OpoolClient<opool::BeamClient> beams;
     opool::OpoolClient<opool::ItemClient> items;
-    opool::OpoolClient<opool::DbgCollAvoidClient> collAvoids;
 #endif
 #ifdef SERVER
     opool::ObjectPool<opool::Projectile> projectilePool;
     opool::ObjectPool<opool::Item> itemPool;
     opool::ObjectPool<opool::Beam> beamPool;
-    opool::ObjectPool<opool::DbgCollAvoid> collAvoidPool;
+    vector<FastBody> fastBodies;
+    vector<CollPrediction> collPredictions;
 #endif
 
   private:
@@ -230,14 +249,6 @@ inline void Sector::foreachOpool<opool::Beam>(
                                          opool::BeamHandle handle)> clb)
 {
     beamPool.foreach (clb);
-}
-
-template <>
-inline void Sector::foreachOpool<opool::DbgCollAvoid>(
-    std::function<con::FreeVecForeachRet(opool::DbgCollAvoid&,
-                                         opool::DbgCollAvoidHandle handle)> clb)
-{
-    collAvoidPool.foreach (clb);
 }
 
 // template <> opool::Item* Sector::getOpool<opool::Item>(opool::ItemHandle handle)

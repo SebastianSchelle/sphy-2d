@@ -121,32 +121,6 @@ struct ItemClient
 using ItemHandleClient = typename con::FreeVec<ItemClient>::Handle;
 
 
-struct DbgCollAvoidClient
-{
-    struct Params
-    {
-        ecs::EntityId id1;
-        ecs::EntityId id2;
-        vec2 intersect;
-    };
-    ecs::EntityId id1;
-    ecs::EntityId id2;
-    vec2 intersect;
-
-    DbgCollAvoidClient() {}
-    DbgCollAvoidClient(const Params& p)
-        : id1(p.id1), id2(p.id2), intersect(p.intersect)
-    {
-    }
-    void update(const Params& p)
-    {
-        intersect = p.intersect;
-    }
-};
-using DbgCollAvoidHandleClient =
-    typename con::FreeVec<DbgCollAvoidClient>::Handle;
-
-
 }  // namespace opool
 
 #endif

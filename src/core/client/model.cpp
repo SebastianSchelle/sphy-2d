@@ -70,7 +70,6 @@ Model::Model(ui::UserInterface* userInterface,
       clientRegistry(sendQueue), ptrHandle(ptrHandle)
 {
     assetFactory.componentFactory.registerAllComponents();
-    lastGetAabbTree = tim::nowU();
 
     ptrHandle->model = this;
     ptrHandle->world = &world;
@@ -83,7 +82,6 @@ Model::Model(ui::UserInterface* userInterface,
     registerConnectSequence();
 
     lastFastCliServ = tim::nowU();
-    lastGetAabbTree = tim::nowU();
     lastReqAllComponents = tim::nowU();
     lastTSync = tim::nowU();
 }
@@ -591,14 +589,6 @@ void Model::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
             }
             break;
         }
-        case prot::cmd::DBG_GET_AABB_TREE:
-        {
-            if (flags & CMD_FLAG_RESP)
-            {
-                handleGetAabbTreeResp(cmddes, dataEndPos);
-            }
-            break;
-        }
         case prot::cmd::ACTIVE_ENTITY_SWITCHED:
         {
             if ((flags & CMD_FLAG_RESP) == 0)
@@ -712,58 +702,14 @@ void Model::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
                             });
             break;
         }
-        case prot::cmd::CLEAR_DBGCOLLAVOID:
-        {
-            uint32_t sectorId;
-            cmddes.value4b(sectorId);
-            auto sector = world.getSector(sectorId);
-            if (!sector)
-            {
-                return;
-            }
-            sector->collAvoids.clear();
-            break;
-        }
-        case prot::cmd::SEND_DATA_DBGCOLLAVOID:
-        {
-            handleSendOpool(
-                cmddes,
-                dataEndPos,
-                20 + 6,
-                [this](world::Sector* sector,
-                       bitsery::Deserializer<InputAdapter>& cmddes,
-                       long frametime)
-                {
-                    GenericHandle32 handle;
-                    ecs::EntityId id1;
-                    ecs::EntityId id2;
-                    vec2 intersect;
-                    cmddes.object(handle);
-                    cmddes.object(id1);
-                    cmddes.object(id2);
-                    cmddes.object(intersect);
-                    sector->collAvoids.updateObject(
-                        handle,
-                        opool::DbgCollAvoidClient::Params{
-                            .id1 = id1, .id2 = id2, .intersect = intersect});
-                });
-            break;
-        }
         case prot::cmd::UPD_ECS_REALTIME:
             handleEcsRealtime(cmddes, dataEndPos);
             break;
         case prot::cmd::UPD_ECS_MAP:
             handleEcsMap(cmddes, dataEndPos);
             break;
-        case prot::cmd::DBG_COLLAVOID_INFO_OLD:
-            dbgCollAvoidBp.clear();
-            while ((int)cmddes.adapter().currentReadPos()
-                   <= (int)(dataEndPos)-12)
-            {
-                vec3 quad;
-                cmddes.object(quad);
-                dbgCollAvoidBp.push_back(quad);
-            }
+        case prot::cmd::DBG_DRAW:
+            debugOverlay.receive(cmddes, dataEndPos);
             break;
         case prot::cmd::UPD_GEN_INFO:
             handleUpdGeneral(cmddes, dataEndPos);
@@ -804,10 +750,6 @@ void Model::drawMap(gfx::RenderEngine& renderer)
     }
 
     // world.drawStrategicMap(renderer, viewRect, zoom);
-    // if (overlayAabbTreeEnabled)
-    // {
-    //     drawOverlayAABBs(renderer, zoom);
-    // }
 }
 
 void Model::drawThirdPerson(gfx::RenderEngine& renderer)
@@ -893,48 +835,19 @@ void Model::drawMapIcons(gfx::RenderEngine& renderer,
 void Model::drawRealtime(gfx::RenderEngine& renderer,
                          const vector<RealtimeDrawBounds>& bounds)
 {
-    long frametime = tim::nowU();
-    long renderTime = frametime - timeSyncData.serverLatency - realtimeDelay;
     drawRealtimeShips(renderer, bounds);
     drawRealtimeAsteroids(renderer, bounds);
     drawRealtimeProjectiles(renderer, bounds);
     drawRealtimeBeams(renderer, bounds);
     drawRealtimeItems(renderer, bounds);
-    drawRealtimeCollavoids(renderer, bounds);
-
-    // debug
-    auto sectorId = getActiveSectorId();
-
-    for (auto quad : dbgCollAvoidBp)
+    if (overlays & dbgdraw::Colliders)
     {
-        glm::vec2 worldPos =
-            world.getWorldPosSectorOffset(sectorId,
-                                          renderer.getSectorOffsetX(),
-                                          renderer.getSectorOffsetY())
-            + vec2{quad.x, quad.y};
-        renderer.drawShapeRectangle(worldPos,
-                                    {quad.z, quad.z},
-                                    0x10ffffff,
-                                    1.0f / renderer.getWorldZoom(),
-                                    0.0f,
-                                    0);
+        drawColliders(renderer, bounds);
     }
-
-    // for (auto bound : bounds)
-    // {
-    //     glm::vec2 worldPos =
-    //         world.getWorldPosSectorOffset(bound.sectorId,
-    //                                       renderer.getSectorOffsetX(),
-    //                                       renderer.getSectorOffsetY());
-    //     vec2 pos = (bound.aabb.lower + bound.aabb.upper) / 2.0f;
-    //     vec2 size = bound.aabb.upper - bound.aabb.lower;
-    //     renderer.drawShapeRectangle(worldPos + pos,
-    //                                 size,
-    //                                 0xf00000ff,
-    //                                 4.0f / renderer.getWorldZoom(),
-    //                                 0.0f,
-    //                                 0);
-    // }
+    if (overlays & dbgdraw::ServerOverlays)
+    {
+        debugOverlay.draw(renderer, world, rendertime, overlays);
+    }
 }
 
 void Model::createDrawBounds(vector<RealtimeDrawBounds>& bounds, bool realtime)
@@ -977,7 +890,7 @@ void Model::shutdownLocalServer()
 void Model::reset()
 {
     clientRegistry.clearSession();
-    dbgCollAvoidBp.clear();
+    debugOverlay.clear();
     activeSectors.clear();
     loadWorldSequence.reset();
     net::CmdQueueData sendData;
@@ -989,8 +902,6 @@ void Model::reset()
     lastTSync = 0U;
     lastFastCliServ = 0U;
     lastReqAllComponents = 0U;
-    lastGetAabbTree = 0U;
-    aabbs.clear();
     timeSyncData.serverLatency = 0U;
     timeSyncData.serverOffset = 0U;
 }
@@ -1334,64 +1245,73 @@ void Model::drawRealtimeBeams(gfx::RenderEngine& renderer,
     }
 }
 
-void Model::drawRealtimeCollavoids(gfx::RenderEngine& renderer,
-                                   const vector<RealtimeDrawBounds>& drawBounds)
+void Model::drawColliders(gfx::RenderEngine& renderer,
+                          const vector<RealtimeDrawBounds>& drawBounds)
 {
-    for (auto& bound : drawBounds)
+    constexpr uint32_t color = 0xa000ff00;
+    const float px = 1.0f / renderer.getWorldZoom();
+    auto& reg = clientRegistry.getRegistry();
+    reg.view<TransformHist, ecs::Collider>().each(
+        [&](const TransformHist& trHist, const ecs::Collider& coll)
+        {
+            auto* collider =
+                modManager->getColliderLib().getItem(coll.colliderHandle);
+            ClientTransform clitr;
+            if (!collider || collider->vertices.empty()
+                || !trHist.interpolate(rendertime, clitr, {.world = &world}))
+            {
+                return;
+            }
+            const auto& tr = clitr.tr;
+            const con::AABB aabb = ecs::calculateAABB(
+                tr, {.c = cosf(tr.rot), .s = sinf(tr.rot)}, collider);
+            if (std::none_of(drawBounds.begin(),
+                             drawBounds.end(),
+                             [&](const RealtimeDrawBounds& bounds)
+                             {
+                                 return bounds.sectorId == clitr.sectorId
+                                        && bounds.aabb.overlaps(aabb);
+                             }))
+            {
+                return;
+            }
+            const vec2 pos =
+                world.getWorldPosSectorOffset(clitr.sectorId,
+                                              renderer.getSectorOffsetX(),
+                                              renderer.getSectorOffsetY())
+                + tr.pos;
+            std::vector<vec2> verts;
+            sat2d::translateVertices(collider->vertices, verts, pos, tr.rot);
+            for (size_t i = 0; i < verts.size(); ++i)
+            {
+                renderer.drawLine(
+                    verts[i], verts[(i + 1) % verts.size()], color, px);
+            }
+        });
+    for (const auto& bounds : drawBounds)
     {
-        auto sector = world.getSector(bound.sectorId);
+        auto* sector = world.getSector(bounds.sectorId);
         if (!sector)
         {
             continue;
         }
-        const con::AABB visibleBounds = {
-            .lower = bound.aabb.lower - vec2(100.0f, 100.0f),
-            .upper = bound.aabb.upper + vec2(100.0f, 100.0f),
-        };
-        sector->collAvoids.foreach (
-            [&renderer, &visibleBounds, this, &bound](
-                opool::DbgCollAvoidClient& collAvoid)
+        const vec2 offs =
+            world.getWorldPosSectorOffset(bounds.sectorId,
+                                          renderer.getSectorOffsetX(),
+                                          renderer.getSectorOffsetY());
+        sector->items.visit(
+            [&](const GenericHandle32&, const opool::ItemClient& item)
             {
-                if (visibleBounds.containsPoint(collAvoid.intersect))
+                opool::vec2Mixer posMix;
+                if (item.pos.interpolate(rendertime, posMix, {})
+                    && bounds.aabb.containsPoint(posMix.pos))
                 {
-                    auto entt1 = clientRegistry.enttFromServerId(collAvoid.id1);
-                    auto entt2 = clientRegistry.enttFromServerId(collAvoid.id2);
-                    auto tr1 =
-                        clientRegistry.getRegistry().try_get<TransformHist>(
-                            entt1);
-                    auto tr2 =
-                        clientRegistry.getRegistry().try_get<TransformHist>(
-                            entt2);
-                    sphyc::ClientTransform ctr1, ctr2;
-                    if (tr1 && tr2
-                        && tr1->interpolate(rendertime, ctr1, {.world = &world})
-                        && tr2->interpolate(
-                            rendertime, ctr2, {.world = &world}))
-                    {
-                        const vec2 offs = world.getWorldPosSectorOffset(
-                            bound.sectorId,
-                            renderer.getSectorOffsetX(),
-                            renderer.getSectorOffsetY());
-                        renderer.drawLine(offs + ctr1.tr.pos,
-                                          offs + collAvoid.intersect,
-                                          0x502222ff,
-                                          1.0 / renderer.getWorldZoom());
-                        renderer.drawLine(offs + ctr2.tr.pos,
-                                          offs + collAvoid.intersect,
-                                          0x502222ff,
-                                          1.0 / renderer.getWorldZoom());
-                        renderer.drawShapeRectangle(
-                            offs + collAvoid.intersect,
-                            vec2(50.0f, 50.0f),
-                            0x502222ff,
-                            2.0 / renderer.getWorldZoom());
-                    }
-                    return true;
+                    renderer.drawShapeRectangle(offs + posMix.pos,
+                                                2.0f * opool::Item::HalfSize,
+                                                color,
+                                                px);
                 }
-                else
-                {
-                    return false;
-                }
+                return true;
             });
     }
 }
@@ -1565,21 +1485,22 @@ void Model::drawTextures(gfx::RenderEngine& renderer,
     }
 }
 
-void Model::setOverlayEnabled(const std::string& overlay, bool enabled)
+void Model::setOverlays(dbgdraw::Overlays enabled)
 {
-    if (overlay == "aabb-tree")
+    if (overlays == enabled)
     {
-        overlayAabbTreeEnabled = enabled;
-        if (!overlayAabbTreeEnabled)
-        {
-            aabbs.clear();
-        }
+        return;
     }
+    overlays = enabled;
+    sendOverlaySubscription();
 }
 
-bool Model::isAabbTreeOverlayEnabled() const
+void Model::sendOverlaySubscription()
 {
-    return overlayAabbTreeEnabled;
+    prot::MsgComposer mcomp(net::SendType::TCP, nullptr);
+    mcomp.startCommand(prot::cmd::DBG_SUBSCRIBE, 0);
+    mcomp.ser->value2b((uint16_t)(overlays & dbgdraw::ServerOverlays));
+    mcomp.execute(sendQueue);
 }
 
 void Model::sendCmdToServer(const std::string& command)
@@ -1626,6 +1547,7 @@ void Model::notifyReady()
     prot::MsgComposer mcomp(net::SendType::TCP, nullptr);
     mcomp.startCommand(prot::cmd::NOTIFY_CLIENT_READY, 0);
     mcomp.execute(sendQueue);
+    sendOverlaySubscription();
     gameState = ClientGameState::NotifyServerReady;
     LG_I("Notifying server ready");
 }
@@ -2046,45 +1968,6 @@ void Model::selectedEntitiesMoveCmd(def::SectorCoords& sectorCoords, bool queue)
         }
     }
     mcomp.execute(sendQueue);
-}
-
-void Model::handleGetAabbTreeResp(bitsery::Deserializer<InputAdapter>& cmddes,
-                                  size_t dataEndPos)
-{
-    (void)dataEndPos;
-    aabbs.clear();
-    cmddes.value4b(aabbSector);
-    cmddes.object(aabbs);
-}
-
-void Model::drawOverlayAABBs(gfx::RenderEngine& renderer, float zoom)
-{
-    auto now = tim::nowU();
-    if (!aabbs.empty())
-    {
-        for (const auto& aabb : aabbs)
-        {
-            glm::vec2 worldPos =
-                world.getWorldPosSectorOffset(aabbSector,
-                                              renderer.getSectorOffsetX(),
-                                              renderer.getSectorOffsetY());
-            vec2 pos = worldPos + (aabb.lower + aabb.upper) / 2.0f;
-            vec2 size = aabb.upper - aabb.lower;
-            renderer.drawShapeRectangle(
-                pos, size, 0x10ffffff, 1.0f / zoom, 0.0f, 0);
-        }
-    }
-
-    auto sendGetAabbTree = [this, &renderer]()
-    {
-        prot::MsgComposer mcomp(net::SendType::TCP, nullptr);
-        mcomp.startCommand(prot::cmd::DBG_GET_AABB_TREE, 0);
-        uint32_t sectorId = world.sectorCoordsToId(renderer.getSectorOffsetX(),
-                                                   renderer.getSectorOffsetY());
-        mcomp.ser->value4b(sectorId);
-        mcomp.execute(sendQueue);
-    };
-    DO_PERIODIC_U_EXTNOW(lastGetAabbTree, 100000, now, sendGetAabbTree);
 }
 
 void Model::handleActiveEntitySwitched(

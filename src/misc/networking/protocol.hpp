@@ -140,7 +140,6 @@ const uint16_t SLOW_DUMP = 0x0007;
 const uint16_t REQ_ALL_COMPONENTS = 0x0008;
 const uint16_t SEL_CMD_MOVETO = 0x0009;
 const uint16_t NOTIFY_CLIENT_READY = 0x000A;
-const uint16_t DBG_GET_AABB_TREE = 0x000B;
 const uint16_t ACTIVE_ENTITY_SWITCHED = 0x000C;
 const uint16_t ALL_ENTT_COMPONENTS = 0x000D;
 const uint16_t ACTIVE_SECTOR_UPDATE = 0x000E;
@@ -162,12 +161,10 @@ const uint16_t SHUTDOWN = 0x0020;
 const uint16_t SEND_DATA_PROJ = 0x1000;
 const uint16_t SEND_DATA_ITEM = 0x1001;
 const uint16_t SEND_DATA_BEAM = 0x1002;
-const uint16_t SEND_DATA_DBGCOLLAVOID = 0x1003;
-const uint16_t CLEAR_DBGCOLLAVOID = 0x1004;
 
-const uint16_t DBG_EN_COLLAVOID_INFO = 0x4000;
-const uint16_t DBG_COLLAVOID_INFO = 0x4001;
-const uint16_t DBG_COLLAVOID_INFO_OLD = 0x4002;
+// see debug-draw.hpp
+const uint16_t DBG_SUBSCRIBE = 0x4000;
+const uint16_t DBG_DRAW = 0x4001;
 
 }  // namespace cmd
 

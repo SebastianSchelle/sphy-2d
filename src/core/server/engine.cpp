@@ -36,6 +36,7 @@
 #include <random>
 #include <server.hpp>
 #include <sys-ai.hpp>
+#include <debug-draw.hpp>
 #include <sys-collavoid.hpp>
 #include <sys-lifetime.hpp>
 #include <sys-phy.hpp>
@@ -84,6 +85,8 @@ Engine::Engine(const sphy::CmdLinOptionsServer& options,
         * CFG_UINT(config, 100.0f, "engine", "net", "dump-int", "realtime");
     intGeneral =
         1000 * CFG_UINT(config, 200.0f, "engine", "net", "dump-int", "general");
+    intDebug =
+        1000 * CFG_UINT(config, 100.0f, "engine", "net", "dump-int", "debug");
     ptrHandle->miningRate =
         CFG_FLOAT(config, 0.01f, "engine", "mining", "mining-rate");
     ptrHandle->itemLifetime =
@@ -841,16 +844,6 @@ void Engine::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
             }
             break;
         }
-        case prot::cmd::DBG_GET_AABB_TREE:
-        {
-            if ((flags & CMD_FLAG_RESP) == 0)
-            {
-                uint32_t sectorId;
-                cmddes.value4b(sectorId);
-                handleGetAabbTree(sectorId, tcpConnection);
-            }
-            break;
-        }
         case prot::cmd::ALL_ENTT_COMPONENTS:
         {
             if ((flags & CMD_FLAG_RESP) == 0)
@@ -877,12 +870,18 @@ void Engine::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
             cmddes.object(clientInfo->clientViewRect);
             break;
         }
-        case prot::cmd::DBG_EN_COLLAVOID_INFO:
+        case prot::cmd::DBG_SUBSCRIBE:
         {
-            bool en;
-            cmddes.value1b(en);
-            clientInfo->dbgFlags = bitm::set_to(
-                clientInfo->dbgFlags, def::Dbg::enCollAvoidInfo, en);
+            uint16_t overlays;
+            cmddes.value2b(overlays);
+            if (clientInfo)
+            {
+                const bool allowed =
+                    clientInfo->dbgFlags & def::Dbg::enDebugDraw;
+                clientInfo->dbgOverlays =
+                    allowed ? overlays & dbgdraw::ServerOverlays
+                            : dbgdraw::NoOverlays;
+            }
             break;
         }
         case prot::cmd::SHUTDOWN:
@@ -1090,6 +1089,18 @@ void Engine::clientUpd(long frametime)
                     intRealtime,
                     frametime,
                     [&]() { clientUpdRealtime(clientInfo, frametime); });
+                if (clientInfo->dbgOverlays != dbgdraw::NoOverlays)
+                {
+                    DO_PERIODIC_U_EXTNOW(
+                        clientInfo->lastClientUpdDebug,
+                        intDebug,
+                        frametime,
+                        [&]()
+                        {
+                            debugStream.sendSnapshot(
+                                *clientInfo, ptrHandle, frametime, sendQueue);
+                        });
+                }
             }
             else if (vr.viewMode == gfx::GameViewMode::Map)
             {
@@ -1381,26 +1392,6 @@ void Engine::clientUpdRealtime(def::ClientInfo* clientInfo, long frametime)
                         }
                     });
 
-                sendOpoolData<opool::DbgCollAvoid>(
-                    clientInfo,
-                    sector,
-                    frametime,
-                    prot::cmd::SEND_DATA_DBGCOLLAVOID,
-                    6 + 20,
-                    [aabb](bitsery::Serializer<OutputAdapter>& ser,
-                           opool::DbgCollAvoid& collAvoid,
-                           opool::DbgCollAvoidHandle handle)
-                    {
-                        if (aabb.containsPoint(collAvoid.intersect))
-                        {
-                            ser.object(handle.toGenericHandle());
-                            ser.object(collAvoid.id1);
-                            ser.object(collAvoid.id2);
-                            ser.object(collAvoid.intersect);
-                        }
-                    },
-                    prot::cmd::CLEAR_DBGCOLLAVOID);
-
                 prot::MsgComposer mcItem(net::SendType::UDP, udpEnd);
                 prot::MsgComposer mcEcs(net::SendType::UDP, udpEnd);
                 mcItem.startCommand(prot::cmd::SEND_DATA_ITEM, 0);
@@ -1668,6 +1659,7 @@ void Engine::handleTcpDisconnect(net::TcpConnection* conn,
     {
         ci->clearWorkSequencer();
         ci->clearActiveSectors();
+        ci->dbgOverlays = dbgdraw::NoOverlays;
         ci->connectData.connection = nullptr;
     }
     LG_I("TCP client disconnected (handle value={})", hv);
@@ -1857,7 +1849,7 @@ ecs::EntityId Engine::spawnAsteroid(world::Sector* sector,
 //     auto menuClient = registerClient(
 //         def::ClientInfo("Based Menu Chad",
 //                         net::ConnectDataMenu,
-//                         def::Dbg::enConsole | def::Dbg::enCollAvoidInfo));
+//                         def::Dbg::enConsole | def::Dbg::enDebugDraw));
 
 //     auto randPos = [this]()
 //     {
@@ -1932,7 +1924,7 @@ void Engine::populateTestWorld()
     auto menuClient = registerClient(
         def::ClientInfo("Based Menu Chad",
                         net::ConnectDataMenu,
-                        def::Dbg::enConsole | def::Dbg::enCollAvoidInfo,
+                        def::Dbg::enConsole | def::Dbg::enDebugDraw,
                         cliFact));
 
     auto randPos = [this]()
@@ -2101,45 +2093,6 @@ void Engine::populateWorld()
         //                    0);
     }
     */
-}
-
-void Engine::handleGetAabbTree(uint32_t sectorId, net::TcpConnection* conn)
-{
-    prot::MsgComposer mcomp(net::SendType::TCP, conn);
-    mcomp.startCommand(prot::cmd::DBG_GET_AABB_TREE, CMD_FLAG_RESP);
-    mcomp.ser->value4b(sectorId);
-    std::vector<con::AABB> aabbs;
-    auto* sector = world.getSector(sectorId);
-    if (sector)
-    {
-        sector->getAllAABBs(aabbs);
-    }
-    else
-    {
-        LG_W("DBG_GET_AABB_TREE: sector {} not found", sectorId);
-    }
-    mcomp.ser->object(aabbs);
-    mcomp.execute(sendQueue);
-}
-
-void Engine::debugSendCollAvoidInfo(ecs::EntityId entId,
-                                    const vector<vec3>& bpQuads)
-{
-    forActiveClients(
-        [entId, bpQuads, this](def::ClientInfo* clientInfo)
-        {
-            if (clientInfo->activeEntity == entId)
-            {
-                prot::MsgComposer mcomp(net::SendType::TCP,
-                                        clientInfo->connectData.connection);
-                mcomp.startCommand(prot::cmd::DBG_COLLAVOID_INFO_OLD, 0);
-                for (auto quad : bpQuads)
-                {
-                    mcomp.ser->object(quad);
-                }
-                mcomp.execute(sendQueue);
-            }
-        });
 }
 
 void Engine::markPlayerSectors()

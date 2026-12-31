@@ -170,6 +170,9 @@ struct UiDbgConnectionData
 struct UiDbgOverlayData
 {
     bool enableAabbTree = false;
+    bool enableColliders = false;
+    bool enableSweepBoxes = false;
+    bool enableCollPrediction = false;
 };
 
 struct UiDebugData

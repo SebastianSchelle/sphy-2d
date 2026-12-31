@@ -219,18 +219,11 @@ void Engine::sendOpoolData(
     size_t junkSize,
     std::function<void(bitsery::Serializer<OutputAdapter>& ser,
                        T&,
-                       typename con::FreeVec<T>::Handle handle)> serClb,
-    uint16_t clearCmd)
+                       typename con::FreeVec<T>::Handle handle)> serClb)
 {
     prot::MsgComposer mcomp(net::SendType::UDP, client->connectData.udpEndpoint);
     if (sector)
     {
-        if (clearCmd)
-        {
-            mcomp.startCommand(clearCmd, 0);
-            mcomp.ser->value4b(sector->getId());
-            mcomp.finishCommand();
-        }
         mcomp.startCommand(cmdId, 0);
         mcomp.ser->value4b(sector->getId());
         mcomp.ser->value8b(frametime);
