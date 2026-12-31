@@ -93,15 +93,30 @@ enum class ModuleType : uint8_t
 namespace mdata
 {
 
+/** Appearance of the fire of a thruster, it is ejected to local -y */
+struct ThrusterFire
+{
+    vec2 exhaust = vec2(0.0f);    // relative to the center of the module [m]
+    uint32_t color = 0xff3c96ff;  // ABGR, alpha is the brightness
+    float width = 1.0f;           // [m]
+    float length = 5.0f;          // at full thrust [m]
+    static ThrusterFire fromYaml(const YAML::Node& node);
+};
 struct MainThruster
 {
     float maxThrust;
-    static MainThruster fromYaml(const YAML::Node& node);
+    ThrusterFire fire;
+    SfxRef sfxThrust;  // loop, the volume depends on the thrust
+    static MainThruster fromYaml(const YAML::Node& node,
+                                 const con::ItemLib<gobj::Sfx>& sfxLib);
 };
 struct ManeuverThruster
 {
     float maxThrust;
-    static ManeuverThruster fromYaml(const YAML::Node& node);
+    ThrusterFire fire;
+    SfxRef sfxThrust;  // loop, the volume depends on the thrust
+    static ManeuverThruster fromYaml(const YAML::Node& node,
+                                     const con::ItemLib<gobj::Sfx>& sfxLib);
 };
 struct Storage
 {

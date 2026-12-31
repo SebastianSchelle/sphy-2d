@@ -28,6 +28,9 @@ static constexpr uint32_t kTexRectSamplerFlags =
 static_assert(
     sizeof(TexRectData) % 16 == 0,
     "TexRectData stride must be a multiple of 16 for bgfx instancing");
+static_assert(
+    sizeof(ParticleInstance) % 16 == 0,
+    "ParticleInstance stride must be a multiple of 16 for bgfx instancing");
 
 bgfx::VertexLayout VertexPosColTex::ms_decl;
 bgfx::VertexLayout PosVertex::ms_decl;
@@ -292,6 +295,12 @@ bool RenderEngine::initPost()
         LG_E("Could not load beam shader");
         shutdown();
     }
+    shaderHandleParticle = getShaderHandle("particle");
+    if (!shaderHandleParticle.isValid())
+    {
+        LG_E("Could not load particle shader");
+        shutdown();
+    }
     return true;
 }
 
@@ -513,7 +522,8 @@ void RenderEngine::updateWorldView(float dt)
     // Keep zoomWorldPos under zoomPxPos for this zoom. Must run before the
     // view matrix is built — panning afterwards left the drawn frame one
     // zoom step behind (error grows with distance from screen center).
-    if (zoomSmoothing)
+    // In third person the camera follows the ship, so the center is kept.
+    if (zoomSmoothing && viewMode != GameViewMode::ThirdPerson)
     {
         worldCameraX =
             zoomWorldPos.x - (zoomPxPos.x - winWidth * 0.5f) / pxPerMeter;
@@ -1187,6 +1197,30 @@ void RenderEngine::drawBeam(const glm::vec2& start,
     {
         indices[trsIndCnt++] = vertexOffs + i;
     }
+}
+
+void RenderEngine::drawParticles(const std::vector<ParticleInstance>& particles)
+{
+    const uint16_t stride = sizeof(ParticleInstance);
+    const uint32_t num = bgfx::getAvailInstanceDataBuffer(
+        static_cast<uint32_t>(particles.size()), stride);
+    if (num == 0)
+    {
+        return;
+    }
+    changeRenderState(RenderState::Idle);
+    bgfx::InstanceDataBuffer buffer;
+    bgfx::allocInstanceDataBuffer(&buffer, num, stride);
+    memcpy(buffer.data, particles.data(), size_t(num) * stride);
+    bgfx::setUniform(u_proj, worldViewProj);
+    bgfx::setState(BGFX_STATE_WRITE_RGB
+                   | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
+                                           BGFX_STATE_BLEND_INV_SRC_COLOR));
+    bgfx::setVertexBuffer(0, vbhRectangle);
+    bgfx::setIndexBuffer(ibhRectangle);
+    bgfx::setInstanceDataBuffer(&buffer, 0, num);
+    bgfx::submit(kWorldView,
+                 compiledShaderLib.getItem(shaderHandleParticle)->getHandle());
 }
 
 tim::Timepoint RenderEngine::getStartTime() const

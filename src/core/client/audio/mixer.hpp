@@ -31,6 +31,7 @@ struct PlayParams
     SoundPtr sound;
     Bus bus = Bus::Sfx;
     float volume = 1.0f;
+    float level = 1.0f;  // factor for the volume, see setLevel()
     bool loop = false;
     float fadeInSec = 0.0f;
     float pitch = 1.0f;  // playback speed, 2: one octave higher
@@ -62,6 +63,8 @@ class Mixer
     void stop(VoiceId voice, float fadeSec = 0.05f);
     /** Moves a playing positional sound */
     void setPosition(VoiceId voice, const glm::dvec2& pos);
+    /** Changes the loudness of a playing sound, relative to its volume */
+    void setLevel(VoiceId voice, float level);
     void stopBus(Bus bus, float fadeSec = 0.05f);
     void setListener(const Listener& listener);
     void setMasterVolume(float volume);
@@ -102,6 +105,11 @@ class Mixer
         VoiceId id;
         glm::dvec2 pos;
     };
+    struct CmdLevel
+    {
+        VoiceId id;
+        float level;
+    };
     struct CmdStopBus
     {
         Bus bus;
@@ -119,6 +127,7 @@ class Mixer
     using Command = std::variant<CmdPlay,
                                  CmdStop,
                                  CmdPosition,
+                                 CmdLevel,
                                  CmdStopBus,
                                  Listener,
                                  CmdMasterVolume,

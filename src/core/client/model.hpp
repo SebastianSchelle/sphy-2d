@@ -11,6 +11,7 @@
 #include <RmlUi/Core/DataModelHandle.h>
 #include <algorithm>
 #include <asset-factory.hpp>
+#include <camera-follow.hpp>
 #include <client-def.hpp>
 #include <client-pool-obj.hpp>
 #include <client-registry.hpp>
@@ -23,6 +24,7 @@
 #include <map>
 #include <optional>
 #include <std-inc.hpp>
+#include <thruster-fire.hpp>
 #include <tuple>
 #include <world.hpp>
 
@@ -131,6 +133,22 @@ struct ClientTransform
 };
 
 typedef InterpolData<ClientTransform> TransformHist;
+
+/** Local thrust of a ship, delayed like its transform */
+struct ClientThrust
+{
+    vec2 thrust;
+
+    struct ExtraParam
+    {
+    };
+    ClientThrust
+    mix(const ClientThrust& other, float alpha, const ExtraParam&) const
+    {
+        return {glm::mix(thrust, other.thrust, alpha)};
+    }
+};
+typedef InterpolData<ClientThrust> ThrustHist;
 
 class Model
 {
@@ -284,12 +302,16 @@ class Model
     /** Nullptr if the module is no turret */
     const gobj::mdata::Turret* getTurretData(GenericHandle module) const;
     /** World position used by the audio engine */
-    glm::dvec2 toAudioPos(uint32_t sectorId, const vec2& pos) const;
+    glm::dvec2 toGlobalPos(uint32_t sectorId, const vec2& pos) const;
     void updateAudioCamera();
+    /** Follows the active ship in the third person view */
+    void updateCamera();
     /** Starts, moves and stops the constant sound of all beams */
     void updateBeamSounds();
     /** Has to be called when the game world is not updated anymore */
     void stopSfx();
+    /** As updateBeamSounds(), for the thrusters of all audible ships */
+    void updateThrusterSounds();
     void deleteOutdatedPoolObjects();
     void handleUpdGeneral(bitsery::Deserializer<InputAdapter>& cmddes,
                           size_t dataEndPos);
@@ -330,6 +352,31 @@ class Model
                            const vector<RealtimeDrawBounds>& drawBounds);
     void drawRealtimeProjectiles(gfx::RenderEngine& renderer,
                                  const vector<RealtimeDrawBounds>& drawBounds);
+    /** Creates, moves and draws the fire of the thrusters */
+    void drawRealtimeThrusterFire(gfx::RenderEngine& renderer,
+                                  const vector<RealtimeDrawBounds>& drawBounds);
+    struct ActiveThruster
+    {
+        game_entity entity;
+        const ecs::AnchorFixed& anchor;
+        const gobj::mdata::ThrusterFire& fire;
+        const gobj::SfxRef& sfx;
+        float level;  // thrust, 0..1
+    };
+    /** Position of the exhaust point relative to the ship, in world axes */
+    static vec2 getExhaustOffset(const ActiveThruster& thruster, float shipRot);
+    /** Calls clb(const ActiveThruster&) for all thrusters, also without thrust */
+    template <class F>
+    void visitThrusters(const ecs::Hull& hull,
+                        const ecs::PhyThrust& phyThrust,
+                        const vec2& thrust,
+                        F&& clb);
+    void updateThrusterFire(const ecs::Hull& hull,
+                            const ecs::PhyThrust& phyThrust,
+                            const vec2& thrust,
+                            const ClientTransform& transform,
+                            float dt,
+                            float zoom);
     void drawRealtimeBeams(gfx::RenderEngine& renderer,
                            const vector<RealtimeDrawBounds>& drawBounds);
     void drawRealtimeAsteroids(gfx::RenderEngine& renderer,
@@ -409,6 +456,25 @@ class Model
         long lastSeen = 0;
     };
     std::map<std::tuple<uint32_t, uint32_t, uint32_t>, BeamSound> beamSounds;
+    struct ThrusterSound
+    {
+        audio::VoiceId voice = 0;
+        float level = 0.0f;  // smoothed thrust
+        float target = 0.0f;
+        glm::dvec2 pos;
+        const gobj::SfxRef* sfx = nullptr;
+    };
+    std::map<game_entity, ThrusterSound> thrusterSounds;
+    size_t maxThrusterSounds = 16;
+    long lastThrusterSounds = 0;  // frametime of the last update
+
+    gfx::ParticleSystem particles;
+    gfx::ThrusterFire thrusterFire;
+    long lastParticleTime = 0;  // server time [us]
+
+    gfx::CameraFollow cameraFollow;
+    game_entity followedEntity = entt::null;
+    long lastCameraTime = 0;  // server time [us]
 
     long lastReqAllComponents;
     long lastFastCliServ;

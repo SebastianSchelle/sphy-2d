@@ -1,8 +1,10 @@
+#include <camera-follow.hpp>
 #include <client-pool-obj.hpp>
 #include <event-queue.hpp>
 #include <gtest/gtest.h>
 #include <obj-pool-client.hpp>
 #include <star-parallax.hpp>
+#include <thruster-fire.hpp>
 
 using Interpol = InterpolData<opool::vec2Mixer>;
 using ProjPool = opool::OpoolClient<opool::ProjClient>;
@@ -246,4 +248,188 @@ TEST(StarParallax, ZoomDoesNotMoveStars)
     EXPECT_GT(offset.x, 0.0f);
     stars.update({1e6 + 50.0, -1e6}, 5000.0);
     EXPECT_EQ(stars.getOffset(), offset);
+}
+
+static gfx::Particle particleAt(glm::dvec2 pos, glm::vec2 vel, float life)
+{
+    return {.pos = pos,
+            .vel = vel,
+            .dir = {1.0f, 0.0f},
+            .width = 1.0f,
+            .length = 2.0f,
+            .growth = 0.5f,
+            .life = life,
+            .colorABGR = 0xff0000ff,
+            .power = 1.0f,
+            .seed = 0.0f};
+}
+
+TEST(Particles, MoveAndDie)
+{
+    gfx::ParticleSystem particles(2);
+    particles.emit(particleAt({1e7, 0.0}, {10.0f, 0.0f}, 1.0f));
+    particles.emit(particleAt({0.0, 0.0}, {0.0f, 0.0f}, 0.4f));
+    particles.emit(particleAt({0.0, 0.0}, {0.0f, 0.0f}, 1.0f));
+    ASSERT_EQ(particles.size(), 2u);  // limit
+
+    particles.update(0.5f);
+    ASSERT_EQ(particles.size(), 1u);
+    const auto& data = particles.createInstances({1e7, 0.0});
+    ASSERT_EQ(data.size(), 1u);
+    EXPECT_NEAR(data[0].posDir.x, 5.0f, 1e-4f);  // exact far from the origin
+    EXPECT_FLOAT_EQ(data[0].shape.x, 1.5f);
+    EXPECT_FLOAT_EQ(data[0].shape.z, 0.5f);
+    EXPECT_FLOAT_EQ(data[0].color.x, 1.0f);  // red is the lowest byte
+    EXPECT_FLOAT_EQ(data[0].color.z, 0.0f);
+
+    particles.update(0.6f);
+    EXPECT_EQ(particles.size(), 0u);
+}
+
+TEST(ThrusterFire, OnlyThrustersWhichPushIntoTheDirection)
+{
+    // Main axis: no fire for braking
+    EXPECT_FLOAT_EQ(gfx::calcNozzleThrust(50.0f, 100.0f, 1.0f), 0.5f);
+    EXPECT_FLOAT_EQ(gfx::calcNozzleThrust(-50.0f, 100.0f, 1.0f), 0.0f);
+    // Maneuver axis: one side each
+    EXPECT_FLOAT_EQ(gfx::calcNozzleThrust(-50.0f, 100.0f, -1.0f), 0.5f);
+    EXPECT_FLOAT_EQ(gfx::calcNozzleThrust(50.0f, 100.0f, -1.0f), 0.0f);
+    EXPECT_FLOAT_EQ(gfx::calcNozzleThrust(500.0f, 100.0f, 1.0f), 1.0f);
+    EXPECT_FLOAT_EQ(gfx::calcNozzleThrust(50.0f, 0.0f, 1.0f), 0.0f);
+    EXPECT_FLOAT_EQ(gfx::calcNozzleThrust(50.0f, 100.0f, 0.0f), 0.0f);
+}
+
+/** Particles after one second at a constant speed of the ship */
+static gfx::ParticleSystem burn(float thrust, int fps, double speed)
+{
+    gfx::ParticleSystem particles;
+    gfx::ThrusterFire fire;
+    const float dt = 1.0f / float(fps);
+    for (int i = 0; i <= fps; ++i)
+    {
+        particles.update(i > 0 ? dt : 0.0f);
+        fire.update(1,
+                    {.pos = {1e6 + speed * i * dt, 0.0},
+                     .dir = {0.0f, -1.0f},
+                     .width = 2.0f,
+                     .length = 10.0f,
+                     .colorABGR = 0xffffffff,
+                     .thrust = thrust},
+                    i > 0 ? dt : 0.0f,
+                    1.0f,
+                    particles);
+        fire.endFrame();
+    }
+    return particles;
+}
+
+TEST(ThrusterFire, EjectedAwayFromTheMovingShip)
+{
+    const auto particles = burn(1.0f, 60, 200.0);
+    ASSERT_GT(particles.size(), 10u);
+    for (const auto& p : particles.getParticles())
+    {
+        EXPECT_LE(p.pos.y, 0.01);
+        EXPECT_GE(p.pos.y, -12.0);
+        // Moves along with the ship, does not stay behind
+        EXPECT_NEAR(p.pos.x, 1e6 + 200.0, 3.0);
+    }
+}
+
+TEST(ThrusterFire, DependsOnThrustNotOnFrameRate)
+{
+    EXPECT_EQ(burn(0.0f, 60, 0.0).size(), 0u);
+    const double full = double(burn(1.0f, 60, 0.0).size());
+    EXPECT_NEAR(double(burn(1.0f, 240, 0.0).size()), full, 0.3 * full);
+    EXPECT_NEAR(double(burn(1.0f, 30, 0.0).size()), full, 0.3 * full);
+
+    const auto reach = [](const gfx::ParticleSystem& particles)
+    {
+        double y = 0.0;
+        for (const auto& p : particles.getParticles())
+        {
+            y = std::min(y, p.pos.y);
+        }
+        return -y;
+    };
+    EXPECT_GT(reach(burn(1.0f, 60, 0.0)), 1.5 * reach(burn(0.1f, 60, 0.0)));
+}
+
+/** Ship starts at x = 1e6 with constant acceleration, then constant speed */
+static double shipX(double t, double acc, double accTime)
+{
+    const double ta = std::min(t, accTime);
+    return 1e6 + 0.5 * acc * ta * ta + acc * ta * (t - ta);
+}
+
+/** Distance of the ship to the center after the time */
+static double followLag(double time, int fps, double halfView = 1e9)
+{
+    gfx::CameraFollow follow;
+    double lag = 0.0;
+    for (int i = 0; i <= int(time * fps); ++i)
+    {
+        const glm::dvec2 ship = {shipX(double(i) / fps, 100.0, 2.0), 0.0};
+        lag = ship.x - follow.update(ship, 1.0 / fps, halfView)->x;
+    }
+    return lag;
+}
+
+TEST(CameraFollow, CenteredAtConstantSpeed)
+{
+    // Moves ahead by a * time^2 while it accelerates
+    EXPECT_NEAR(followLag(1.95, 60), 100.0 * 0.35 * 0.35, 0.7);
+    // 200 m/s, but back in the center
+    EXPECT_NEAR(followLag(5.0, 60), 0.0, 0.05);
+}
+
+TEST(CameraFollow, DoesNotDependOnFrameRate)
+{
+    for (const double time : {0.3, 1.0, 2.2, 2.6})
+    {
+        const double lag = followLag(time, 60);
+        EXPECT_NEAR(followLag(time, 240), lag, 0.5) << time;
+        EXPECT_NEAR(followLag(time, 30), lag, 0.7) << time;
+    }
+}
+
+TEST(CameraFollow, ShipStaysOnScreen)
+{
+    const double lag = followLag(1.9, 60, 5.0);
+    EXPECT_GT(lag, 1.0);
+    EXPECT_LT(lag, 0.3 * 5.0);
+}
+
+TEST(CameraFollow, LatePacketsAreNotVisible)
+{
+    gfx::CameraFollow follow;
+    const double dt = 1.0 / 60.0;
+    double last = 0.0;
+    for (int i = 0; i < 200; ++i)
+    {
+        const bool missing = i > 100 && i < 112;
+        std::optional<glm::dvec2> ship;
+        if (!missing)
+        {
+            // The ship was a bit slower than expected while it was missing
+            ship = {300.0 * i * dt - (i >= 112 ? 3.0 : 0.0), 0.0};
+        }
+        const double x = follow.update(ship, dt, 1e9)->x;
+        if (i > 0)
+        {
+            EXPECT_NEAR(x - last, 300.0 * dt, 0.4) << i;
+        }
+        last = x;
+    }
+}
+
+TEST(CameraFollow, JumpsAndClockChanges)
+{
+    gfx::CameraFollow follow;
+    EXPECT_FALSE(follow.update(std::nullopt, 0.1, 100.0));
+    follow.update(glm::dvec2{0.0, 0.0}, 0.016, 100.0);
+    EXPECT_EQ(follow.update(glm::dvec2{5000.0, 0.0}, 0.016, 100.0)->x, 5000.0);
+    // No time has passed, or it goes back
+    EXPECT_EQ(follow.update(glm::dvec2{5001.0, 0.0}, 0.0, 100.0)->x, 5001.0);
+    EXPECT_EQ(follow.update(glm::dvec2{5000.0, 0.0}, -0.01, 100.0)->x, 5000.0);
 }

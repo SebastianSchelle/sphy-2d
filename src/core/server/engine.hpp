@@ -204,6 +204,8 @@ class Engine
                                         ecs::EntityId entityId,
                                         bool isAttachment = false);
     void clientUpdRealtime(def::ClientInfo* clientInfo, long frameTime);
+    /** Ships which are not visible, but their thrusters are audible */
+    void clientUpdAudibleShips(def::ClientInfo* clientInfo, long frametime);
     void clientUpdGeneral(def::ClientInfo* clientInfo, long frametime);
     void clientUpdMapAddObjectdata(prot::MsgComposer& mc,
                                    entt::registry* reg,

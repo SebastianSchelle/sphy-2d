@@ -80,6 +80,19 @@ Model::Model(ui::UserInterface* userInterface,
         2.0f * cs.minEnergy,
         CFG_FLOAT(config, cs.maxEnergy, "audio", "collision", "max-energy"));
 
+    maxThrusterSounds = CFG_UINT(config, 16.0f, "audio", "max-thrusters");
+
+    const gfx::CameraFollow::Config follow;
+    cameraFollow.setConfig(
+        {.time = CFG_FLOAT(
+             config, follow.time, "ui", "third-person", "follow", "time"),
+         .maxOffset = CFG_FLOAT(config,
+                                follow.maxOffset,
+                                "ui",
+                                "third-person",
+                                "follow",
+                                "max-offset")});
+
     registerConnectSequence();
 
     lastFastCliServ = tim::nowU();
@@ -337,10 +350,10 @@ audio::VoiceId Model::playSfx(const gobj::SfxRef& sfx,
                               uint32_t sectorId,
                               const vec2& pos)
 {
-    return ptrHandle->audio->playSfx(sfx, toAudioPos(sectorId, pos));
+    return ptrHandle->audio->playSfx(sfx, toGlobalPos(sectorId, pos));
 }
 
-glm::dvec2 Model::toAudioPos(uint32_t sectorId, const vec2& pos) const
+glm::dvec2 Model::toGlobalPos(uint32_t sectorId, const vec2& pos) const
 {
     const auto sector = world.idToSectorCoords(sectorId);
     const double size = world.getWorldShape().sectorSize;
@@ -372,6 +385,7 @@ void Model::playCollisionSfx(const event::Collision& coll, uint32_t sectorId)
 void Model::stopSfx()
 {
     beamSounds.clear();
+    thrusterSounds.clear();
     ptrHandle->audio->stopBus(audio::Bus::Sfx);
 }
 
@@ -399,7 +413,7 @@ void Model::updateBeamSounds()
                     return true;
                 }
                 // The whole beam makes the sound, use the closest point
-                const glm::dvec2 p1 = toAudioPos(i, line.pos1);
+                const glm::dvec2 p1 = toGlobalPos(i, line.pos1);
                 const glm::dvec2 d = glm::dvec2(line.pos2 - line.pos1);
                 const double len2 = std::max(glm::dot(d, d), 1e-6);
                 const glm::dvec2 pos =
@@ -436,6 +450,173 @@ void Model::updateBeamSounds()
                   });
 }
 
+vec2 Model::getExhaustOffset(const ActiveThruster& thruster, float shipRot)
+{
+    return smath::rotateVec2(
+        thruster.anchor.pos
+            + smath::rotateVec2(thruster.fire.exhaust, thruster.anchor.rot),
+        shipRot);
+}
+
+template <class F>
+void Model::visitThrusters(const ecs::Hull& hull,
+                           const ecs::PhyThrust& phyThrust,
+                           const vec2& thrust,
+                           F&& clb)
+{
+    auto& reg = clientRegistry.getRegistry();
+    for (const auto& modRef : hull.modules)
+    {
+        const game_entity entity = clientRegistry.getEntity(modRef.entityId);
+        if (entity == entt::null)
+        {
+            continue;
+        }
+        const auto* anchor = reg.try_get<ecs::AnchorFixed>(entity);
+        const auto* module = reg.try_get<ecs::Module>(entity);
+        const auto* item = module
+                               ? modManager->getModuleLib().getItem(
+                                     gobj::ModuleHandle(module->moduleHandle))
+                               : nullptr;
+        if (!anchor || !item)
+        {
+            continue;
+        }
+        // Local direction in which the thruster pushes the ship
+        const vec2 push = smath::rotateVec2(vec2(0.0f, 1.0f), anchor->rot);
+        if (const auto* main =
+                std::get_if<gobj::mdata::MainThruster>(&item->data))
+        {
+            clb(ActiveThruster{entity,
+                               *anchor,
+                               main->fire,
+                               main->sfxThrust,
+                               gfx::calcNozzleThrust(
+                                   thrust.y, phyThrust.thrustMainMax, push.y)});
+        }
+        else if (const auto* maneuver =
+                     std::get_if<gobj::mdata::ManeuverThruster>(&item->data))
+        {
+            clb(ActiveThruster{
+                entity,
+                *anchor,
+                maneuver->fire,
+                maneuver->sfxThrust,
+                gfx::calcNozzleThrust(
+                    thrust.x, phyThrust.thrustManeuverMax, push.x)});
+        }
+    }
+}
+
+void Model::updateThrusterSounds()
+{
+    const float dt = std::clamp(
+        float(frametime - lastThrusterSounds) / float(TIM_1S), 0.0f, 0.1f);
+    lastThrusterSounds = frametime;
+    auto& audio = *ptrHandle->audio;
+    for (auto& [entity, sound] : thrusterSounds)
+    {
+        sound.target = 0.0f;
+    }
+
+    // Only the loudest ones, other sounds need voices of the mixer too
+    struct Candidate
+    {
+        float loudness;
+        game_entity entity;
+        ThrusterSound sound;
+    };
+    std::vector<Candidate> candidates;
+    auto& reg = clientRegistry.getRegistry();
+    reg.view<TransformHist, ThrustHist, ecs::PhyThrust, ecs::Hull>().each(
+        [&](const TransformHist& trHist,
+            const ThrustHist& thrustHist,
+            const ecs::PhyThrust& phyThrust,
+            const ecs::Hull& hull)
+        {
+            ClientTransform clitr;
+            ClientThrust thrust;
+            if (!thrustHist.interpolate(rendertime, thrust, {})
+                || !trHist.interpolate(rendertime, clitr, {.world = &world}))
+            {
+                return;
+            }
+            visitThrusters(
+                hull,
+                phyThrust,
+                thrust.thrust,
+                [&](const ActiveThruster& thruster)
+                {
+                    if (thruster.level < 0.02f || !thruster.sfx.sfx.isValid())
+                    {
+                        return;
+                    }
+                    const glm::dvec2 pos = toGlobalPos(
+                        clitr.sectorId,
+                        clitr.tr.pos
+                            + getExhaustOffset(thruster, clitr.tr.rot));
+                    float loudness = audio.getLoudness(pos)
+                                     * thruster.sfx.volume * thruster.level;
+                    if (loudness <= 0.0f)
+                    {
+                        return;
+                    }
+                    if (thrusterSounds.contains(thruster.entity))
+                    {
+                        // Do not switch all the time
+                        loudness *= 1.5f;
+                    }
+                    candidates.push_back({loudness,
+                                          thruster.entity,
+                                          {.target = thruster.level,
+                                           .pos = pos,
+                                           .sfx = &thruster.sfx}});
+                });
+        });
+    const size_t num = std::min(candidates.size(), maxThrusterSounds);
+    std::partial_sort(candidates.begin(),
+                      candidates.begin() + ptrdiff_t(num),
+                      candidates.end(),
+                      [](const Candidate& a, const Candidate& b)
+                      { return a.loudness > b.loudness; });
+    for (size_t i = 0; i < num; ++i)
+    {
+        const auto& c = candidates[i];
+        auto& sound = thrusterSounds[c.entity];
+        sound.target = c.sound.target;
+        sound.pos = c.sound.pos;
+        sound.sfx = c.sound.sfx;
+    }
+
+    std::erase_if(thrusterSounds,
+                  [&](auto& entry)
+                  {
+                      auto& sound = entry.second;
+                      // The control of the server can switch the thrust in each
+                      // tick
+                      const float smoothTime =
+                          sound.target > sound.level ? 0.08f : 0.25f;
+                      sound.level += (sound.target - sound.level)
+                                     * (1.0f - std::exp(-dt / smoothTime));
+                      if (sound.target <= 0.0f && sound.level < 0.01f)
+                      {
+                          audio.stop(sound.voice);
+                          return true;
+                      }
+                      if (sound.voice == 0)
+                      {
+                          sound.voice = audio.playSfxLoop(
+                              *sound.sfx, sound.pos, sound.level);
+                      }
+                      else
+                      {
+                          audio.setPosition(sound.voice, sound.pos);
+                          audio.setLevel(sound.voice, sound.level);
+                      }
+                      return false;
+                  });
+}
+
 void Model::updateAudioCamera()
 {
     const double size = world.getWorldShape().sectorSize;
@@ -461,6 +642,73 @@ void Model::deleteOutdatedPoolObjects()
     }
 }
 
+void Model::updateCamera()
+{
+    const auto viewMode = renderer->getViewMode();
+    const game_entity activeEntity = getActiveEntity();
+    auto& reg = clientRegistry.getRegistry();
+    const auto* trHist = reg.valid(activeEntity)
+                             ? reg.try_get<TransformHist>(activeEntity)
+                             : nullptr;
+    if (!trHist || viewMode != gfx::GameViewMode::ThirdPerson
+        || activeEntity != followedEntity)
+    {
+        cameraFollow.reset();
+        followedEntity = activeEntity;
+    }
+    if (!trHist)
+    {
+        return;
+    }
+
+    ClientTransform tr;
+    const bool valid = trHist->interpolate(rendertime, tr, {.world = &world});
+    if (viewMode == gfx::GameViewMode::Map)
+    {
+        const auto sector = world.idToSectorCoords(
+            valid ? tr.sectorId : trHist->latest().sectorId);
+        renderer->setActiveSector(sector.x, sector.y);
+        return;
+    }
+    if (viewMode != gfx::GameViewMode::ThirdPerson)
+    {
+        return;
+    }
+
+    std::optional<glm::dvec2> shipPos;
+    if (valid)
+    {
+        shipPos = toGlobalPos(tr.sectorId, tr.tr.pos);
+    }
+    // Same clock as the drawn objects, so changes of it are not visible
+    const double dt = double(rendertime - lastCameraTime) / double(TIM_1S);
+    lastCameraTime = rendertime;
+    smath::Rect view;
+    renderer->getViewportRect(view);
+    const double halfView = 0.5
+                            * std::min(std::fabs(view.z - view.x),
+                                       std::fabs(view.w - view.y));
+    auto camera = cameraFollow.update(shipPos, dt, halfView);
+    if (!camera)
+    {
+        const auto latest = trHist->latest();
+        camera = toGlobalPos(latest.sectorId, latest.tr.pos);
+    }
+
+    const auto& ws = world.getWorldShape();
+    const auto toSector = [&](double pos, uint32_t numSectors)
+    {
+        return (uint32_t)std::clamp(std::floor(pos / ws.sectorSize + 0.5),
+                                    0.0,
+                                    double(numSectors) - 1.0);
+    };
+    const def::SectorPos sector{toSector(camera->x, ws.numSectorX),
+                                toSector(camera->y, ws.numSectorY)};
+    const glm::dvec2 center =
+        glm::dvec2(sector.x, sector.y) * double(ws.sectorSize);
+    renderer->panWorldTo({.pos = sector, .sectorPos = vec2(*camera - center)});
+}
+
 void Model::modelLoopGame(float dt)
 {
     updateAudioCamera();
@@ -470,94 +718,14 @@ void Model::modelLoopGame(float dt)
                             [this](const event::Event& ev)
                             { processEvent(ev); });
         updateBeamSounds();
+        updateThrusterSounds();
         DO_PERIODIC_U_EXTNOW(lastPoolCleanup,
                              TIM_1S,
                              frametime,
                              [this]() { deleteOutdatedPoolObjects(); });
     }
 
-    if (renderer->getViewMode() == gfx::GameViewMode::ThirdPerson
-        || renderer->getViewMode() == gfx::GameViewMode::Map)
-    {
-        game_entity activeEntity = getActiveEntity();
-        auto& reg = clientRegistry.getRegistry();
-        if (reg.valid(activeEntity))
-        {
-            auto* trHist = reg.try_get<TransformHist>(activeEntity);
-            if (trHist)
-            {
-                sphyc::ClientTransform tr;
-                if (!trHist->interpolate(rendertime, tr, {.world = &world}))
-                {
-                    tr = trHist->latest();
-                }
-                auto sectorCoords = world.idToSectorCoords(tr.sectorId);
-                if (renderer->getViewMode() == gfx::GameViewMode::Map)
-                {
-                    renderer->setActiveSector(sectorCoords.x, sectorCoords.y);
-                }
-                else
-                {
-                    def::SectorPos old{(uint32_t)renderer->getSectorOffsetX(),
-                                       (uint32_t)renderer->getSectorOffsetY()};
-                    const vec2 oldPos = renderer->getWorldCameraPosition();
-                    const auto secFrom = world.sectorCoordsToId(old);
-                    const auto secTo = world.sectorCoordsToId(sectorCoords);
-                    const auto newPos = tr.tr.pos;
-                    if (secFrom == secTo)
-                    {
-                        const vec2 moveVec = newPos - oldPos;
-                        const vec2 interpol = oldPos + 0.05f * moveVec;
-                        if (glm::length2(moveVec) < 500.0f * 500.0f)
-                        {
-                            renderer->panWorldTo(def::SectorCoords{
-                                .pos = old,
-                                .sectorPos = interpol,
-                            });
-                        }
-                        else
-                        {
-                            renderer->panWorldTo(def::SectorCoords{
-                                .pos = sectorCoords,
-                                .sectorPos = newPos,
-                            });
-                        }
-                    }
-                    else
-                    {
-                        // todo: make dt independent and implement smooth
-                        // panning in render engine todo: this + model.hpp.
-                        // shared function for sector pos interpolation
-                        // todo: only do complex interpolation when id !=
-                        // newId
-                        const vec2 prevPosTr =
-                            world.translateCoords(oldPos, secFrom, secTo);
-                        const vec2 moveVec = newPos - prevPosTr;
-                        if (glm::length2(moveVec) < 500.0f * 500.0f)
-                        {
-                            const vec2 interPos = oldPos + 0.05f * moveVec;
-                            const def::SectorPos prevSectorXY = old;
-                            const def::SectorCoords coordsTr =
-                                world.translateOOBCoords(
-                                    {.pos = prevSectorXY,
-                                     .sectorPos = interPos});
-                            renderer->panWorldTo(def::SectorCoords{
-                                .pos = coordsTr.pos,
-                                .sectorPos = coordsTr.sectorPos,
-                            });
-                        }
-                        else
-                        {
-                            renderer->panWorldTo(def::SectorCoords{
-                                .pos = sectorCoords,
-                                .sectorPos = newPos,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
+    updateCamera();
 
     DO_PERIODIC_U_EXTNOW(lastFastCliServ,
                          intFastCliServ,
@@ -1106,6 +1274,7 @@ void Model::drawMapIcons(gfx::RenderEngine& renderer,
 void Model::drawRealtime(gfx::RenderEngine& renderer,
                          const vector<RealtimeDrawBounds>& bounds)
 {
+    drawRealtimeThrusterFire(renderer, bounds);
     drawRealtimeShips(renderer, bounds);
     drawRealtimeAsteroids(renderer, bounds);
     drawRealtimeProjectiles(renderer, bounds);
@@ -1185,6 +1354,10 @@ void Model::reset()
     timeSyncData.cnt = 0;
     eventQueue.clear();
     stopSfx();
+    particles.clear();
+    thrusterFire.clear();
+    lastParticleTime = 0;
+    cameraFollow.reset();
     for (uint32_t i = 0; i < world.getSectorCount(); ++i)
     {
         auto* sector = world.getSector(i);
@@ -1472,6 +1645,96 @@ void Model::drawRealtimeProjectiles(
                 return true;
             });
     }
+}
+
+void Model::drawRealtimeThrusterFire(
+    gfx::RenderEngine& renderer,
+    const vector<RealtimeDrawBounds>& drawBounds)
+{
+    const long elapsed = rendertime - lastParticleTime;
+    lastParticleTime = rendertime;
+    if (elapsed < 0 || elapsed > TIM_1S / 2)
+    {
+        // First frame, or the ships were not drawn for some time
+        particles.clear();
+        thrusterFire.clear();
+        return;
+    }
+    const float dt = float(elapsed) / float(TIM_1S);
+    particles.update(dt);
+
+    // Fire is visible before the ship is, and it should already burn then
+    constexpr float margin = 60.0f;
+    auto& reg = clientRegistry.getRegistry();
+    reg.view<TransformHist, ThrustHist, ecs::PhyThrust, ecs::Hull>().each(
+        [&](const TransformHist& trHist,
+            const ThrustHist& thrustHist,
+            const ecs::PhyThrust& phyThrust,
+            const ecs::Hull& hull)
+        {
+            ClientTransform clitr;
+            if (!trHist.interpolate(rendertime, clitr, {.world = &world}))
+            {
+                return;
+            }
+            const bool visible = std::ranges::any_of(
+                drawBounds,
+                [&](const RealtimeDrawBounds& bounds)
+                {
+                    return bounds.sectorId == clitr.sectorId
+                           && con::AABB{.lower = bounds.aabb.lower - margin,
+                                        .upper = bounds.aabb.upper + margin}
+                                  .containsPoint(clitr.tr.pos);
+                });
+            if (!visible)
+            {
+                return;
+            }
+            ClientThrust thrust{vec2(0.0f)};
+            thrustHist.interpolate(rendertime, thrust, {});
+            updateThrusterFire(hull,
+                               phyThrust,
+                               thrust.thrust,
+                               clitr,
+                               dt,
+                               renderer.getWorldZoom());
+        });
+    thrusterFire.endFrame();
+
+    const double sectorSize = world.getWorldShape().sectorSize;
+    renderer.drawParticles(
+        particles.createInstances({renderer.getSectorOffsetX() * sectorSize,
+                                   renderer.getSectorOffsetY() * sectorSize}));
+}
+
+void Model::updateThrusterFire(const ecs::Hull& hull,
+                               const ecs::PhyThrust& phyThrust,
+                               const vec2& thrust,
+                               const ClientTransform& transform,
+                               float dt,
+                               float zoom)
+{
+    visitThrusters(hull,
+                   phyThrust,
+                   thrust,
+                   [&](const ActiveThruster& thruster)
+                   {
+                       const float rot = transform.tr.rot + thruster.anchor.rot;
+                       const vec2 pos =
+                           transform.tr.pos
+                           + getExhaustOffset(thruster, transform.tr.rot);
+                       thrusterFire.update(
+                           entt::to_integral(thruster.entity),
+                           {.pos = toGlobalPos(transform.sectorId, pos),
+                            .dir = smath::rotateVec2(vec2(0.0f, -1.0f), rot),
+                            .width = thruster.fire.width,
+                            .length = thruster.fire.length,
+                            .colorABGR = thruster.fire.color,
+                            .thrust = thruster.level},
+                           dt,
+                           thruster.fire.width * zoom / 6.0f,
+                           particles);
+                   });
 }
 
 void Model::drawRealtimeBeams(gfx::RenderEngine& renderer,
@@ -2522,6 +2785,8 @@ void Model::handleEcsRealtime(bitsery::Deserializer<InputAdapter>& cmddes,
             {
                 phythrust->thrustLocal = thrust;
             }
+            reg.get_or_emplace<ThrustHist>(entity).addSample({thrust},
+                                                             frametime);
         }
         if (flags & Rtf::HasTurret)
         {

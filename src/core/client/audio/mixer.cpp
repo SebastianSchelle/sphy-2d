@@ -63,6 +63,11 @@ void Mixer::setPosition(VoiceId voice, const glm::dvec2& pos)
     push(CmdPosition{voice, pos});
 }
 
+void Mixer::setLevel(VoiceId voice, float level)
+{
+    push(CmdLevel{voice, std::max(0.0f, level)});
+}
+
 void Mixer::stopBus(Bus bus, float fadeSec)
 {
     push(CmdStopBus{bus, fadeSec});
@@ -109,6 +114,16 @@ void Mixer::processCommands()
                 if (voice.id == move->id && voice.params.pos)
                 {
                     voice.params.pos = move->pos;
+                }
+            }
+        }
+        else if (const auto* change = std::get_if<CmdLevel>(&cmd))
+        {
+            for (auto& voice : voices)
+            {
+                if (voice.id == change->id)
+                {
+                    voice.params.level = change->level;
                 }
             }
         }
@@ -194,7 +209,7 @@ StereoGain Mixer::calcGain(const Voice& voice) const
 {
     const auto& p = voice.params;
     const float vol =
-        p.volume * masterVolume * busVolume[static_cast<size_t>(p.bus)];
+        p.volume * p.level * masterVolume * busVolume[static_cast<size_t>(p.bus)];
     if (!p.pos)
     {
         return {vol, vol};

@@ -72,17 +72,34 @@ BeamHandle resolveBeamHandle(const string& key,
 
 }  // namespace
 
-MainThruster MainThruster::fromYaml(const YAML::Node& node)
+ThrusterFire ThrusterFire::fromYaml(const YAML::Node& node)
+{
+    ThrusterFire fire;
+    TRY_YAML_DICT(fire.exhaust, node["exhaust"], fire.exhaust);
+    TRY_YAML_DICT(fire.color, node["color"], fire.color);
+    TRY_YAML_DICT(fire.width, node["fire-width"], fire.width);
+    TRY_YAML_DICT(fire.length, node["fire-length"], fire.length);
+    return fire;
+}
+
+MainThruster MainThruster::fromYaml(const YAML::Node& node,
+                                    const con::ItemLib<gobj::Sfx>& sfxLib)
 {
     MainThruster mainThruster;
     TRY_YAML_DICT(mainThruster.maxThrust, node["max-thrust"], 100.0f);
+    mainThruster.fire = ThrusterFire::fromYaml(node);
+    mainThruster.sfxThrust = SfxRef::fromYaml(node, "sfx-thrust", sfxLib);
     return mainThruster;
 }
 
-ManeuverThruster ManeuverThruster::fromYaml(const YAML::Node& node)
+ManeuverThruster
+ManeuverThruster::fromYaml(const YAML::Node& node,
+                           const con::ItemLib<gobj::Sfx>& sfxLib)
 {
     ManeuverThruster maneuverThruster;
     TRY_YAML_DICT(maneuverThruster.maxThrust, node["max-thrust"], 100.0f);
+    maneuverThruster.fire = ThrusterFire::fromYaml(node);
+    maneuverThruster.sfxThrust = SfxRef::fromYaml(node, "sfx-thrust", sfxLib);
     return maneuverThruster;
 }
 
@@ -322,10 +339,10 @@ Module Module::fromYaml(const YAML::Node& node,
         switch (module.type)
         {
             case ModuleType::MainThruster:
-                module.data = mdata::MainThruster::fromYaml(dataNode);
+                module.data = mdata::MainThruster::fromYaml(dataNode, sfxLib);
                 break;
             case ModuleType::ManeuverThruster:
-                module.data = mdata::ManeuverThruster::fromYaml(dataNode);
+                module.data = mdata::ManeuverThruster::fromYaml(dataNode, sfxLib);
                 break;
             case ModuleType::Storage:
                 module.data = mdata::Storage::fromYaml(dataNode);

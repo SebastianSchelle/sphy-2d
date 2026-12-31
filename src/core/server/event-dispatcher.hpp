@@ -42,6 +42,7 @@ class EventDispatcher
         float projectileHitRadius = 1000.0f;
         float beamHitRadius = 1000.0f;
         float turretFireRadius = 1000.0f;  // also for all data of beams
+        float thrusterRadius = 1000.0f;  // for ships with active thrusters
         float collisionRadius = 1000.0f;
         float realtimeZoomThr = 0.05f;
     };

@@ -210,6 +210,8 @@ target_include_directories(
 add_executable(
     test-client-sync
     test/test-client-sync.cpp
+    src/core/client/render/particle-system.cpp
+    src/core/client/render/thruster-fire.cpp
 )
 target_link_libraries(
     test-client-sync

@@ -41,8 +41,14 @@ class AudioEngine
     /**
      * As playSfx, but repeated until it is stopped. Starts at a random
      * position, so parallel loops do not sound like a single one.
+     * The end of the sound has to fit to its start, see
+     * scripts/loop-crossfade.sh.
      */
-    VoiceId playSfxLoop(const gobj::SfxRef& sfx, const glm::dvec2& pos);
+    VoiceId playSfxLoop(const gobj::SfxRef& sfx,
+                        const glm::dvec2& pos,
+                        float level = 1.0f);
+    /** Changes the loudness of a playing sound, relative to its volume */
+    void setLevel(VoiceId voice, float level);
     /** Moves a sound of playSfx or playSfxLoop */
     void setPosition(VoiceId voice, const glm::dvec2& pos);
     /** Stereo sound without position */
@@ -56,6 +62,8 @@ class AudioEngine
 
     /** True within the hearing distance around the camera */
     bool isAudible(const glm::dvec2& pos) const;
+    /** Loudness of sounds at this position, 0: not audible */
+    float getLoudness(const glm::dvec2& pos) const;
     /** Has to be called every frame. halfViewWidth: in world units */
     void setCamera(const glm::dvec2& pos, float halfViewWidth);
     void setMasterVolume(float volume);

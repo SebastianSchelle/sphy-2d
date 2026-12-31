@@ -1153,7 +1153,8 @@ std::map<string, YAML::Node> readSfxYaml(const YAML::Node& node)
     for (const auto& entry : node)
     {
         const string key = entry.first.as<string>("");
-        if (key.starts_with("sfx-"))
+        if (key.starts_with("sfx-") || key.starts_with("fire-")
+            || key == "color" || key == "exhaust")
         {
             sfx[key] = entry.second;
         }
@@ -1176,6 +1177,7 @@ void writeModuleDataYaml(YAML::Node& dataNode, const ModuleInfo& info)
         case gobj::ModuleType::MainThruster:
         case gobj::ModuleType::ManeuverThruster:
             dataNode["max-thrust"] = info.maxThrustVal;
+            writeSfxYaml(dataNode, info.sfx);
             break;
         case gobj::ModuleType::Storage:
             writeModuleStorageVolumesToYaml(dataNode, info.storageVolumes);

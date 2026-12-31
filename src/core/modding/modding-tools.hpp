@@ -167,7 +167,7 @@ struct ProjectileInfo
     float lifetimeVal = 10.0f;
     string damageType = "Kinetic";
     def::DamageType damageTypeVal = def::DamageType::Kinetic;
-    // Sounds (sfx-*), not editable but kept when saving
+    // Sounds (sfx-*) and fire, not editable but kept when saving
     std::map<string, YAML::Node> sfx;
 };
 
@@ -246,7 +246,7 @@ struct ModuleInfo
     /** `data.min-angle` / `data.max-angle` — rotation limits (deg), 0 = forward. */
     string turretMinAngle = "-180";
     float turretMinAngleVal = -180.0f;
-    // Sounds (sfx-*), not editable but kept when saving
+    // Sounds (sfx-*) and fire, not editable but kept when saving
     std::map<string, YAML::Node> sfx;
     string turretMaxAngle = "180";
     float turretMaxAngleVal = 180.0f;

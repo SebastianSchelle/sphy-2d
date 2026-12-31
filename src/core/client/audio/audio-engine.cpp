@@ -134,9 +134,11 @@ VoiceId AudioEngine::playSfx(const gobj::SfxRef& sfx, const glm::dvec2& pos)
 }
 
 VoiceId AudioEngine::playSfxLoop(const gobj::SfxRef& sfx,
-                                 const glm::dvec2& pos)
+                                 const glm::dvec2& pos,
+                                 float level)
 {
     PlayParams params = varied(sfx, pos);
+    params.level = level;
     params.loop = true;
     params.fadeInSec = 0.02f;
     params.start = std::uniform_real_distribution<float>(0.0f, 1.0f)(rng);
@@ -148,6 +150,14 @@ void AudioEngine::setPosition(VoiceId voice, const glm::dvec2& pos)
     if (device && voice != 0)
     {
         mixer.setPosition(voice, pos);
+    }
+}
+
+void AudioEngine::setLevel(VoiceId voice, float level)
+{
+    if (device && voice != 0)
+    {
+        mixer.setLevel(voice, level);
     }
 }
 
@@ -182,6 +192,16 @@ bool AudioEngine::isAudible(const glm::dvec2& pos) const
 {
     return device
            && calcDistance(listener, pos) < mixerConfig.spatial.hearingDistance;
+}
+
+float AudioEngine::getLoudness(const glm::dvec2& pos) const
+{
+    if (!device)
+    {
+        return 0.0f;
+    }
+    const StereoGain g = calcStereoGain(listener, pos, mixerConfig.spatial);
+    return std::max(g.left, g.right);
 }
 
 void AudioEngine::setCamera(const glm::dvec2& pos, float halfViewWidth)

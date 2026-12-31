@@ -309,6 +309,22 @@ TEST(Sound, NormalizedToSameLoudness)
     EXPECT_EQ(silence.samples[500], 0.0f);
 }
 
+TEST(Mixer, LevelScalesPlayingSound)
+{
+    Mixer mixer({});
+    const auto id = mixer.play(
+        {.sound = constSound(100), .volume = 0.8f, .level = 0.5f, .loop = true});
+    EXPECT_NEAR(render(mixer, 512)[2 * 500], 0.25f * 0.4f, 1e-5f);
+    mixer.setLevel(id, 1.0f);
+    const auto out = render(mixer, 1024);
+    // Without a jump
+    EXPECT_NEAR(out[2 * 128], 0.25f * 0.6f, 1e-3f);
+    EXPECT_NEAR(out[2 * 1000], 0.25f * 0.8f, 1e-5f);
+    mixer.setLevel(id, 0.0f);
+    EXPECT_EQ(render(mixer, 1024)[2 * 1000], 0.0f);
+    EXPECT_EQ(mixer.getVoiceCount(), 1u);  // may get louder again
+}
+
 TEST(SfxRef, FromYaml)
 {
     con::ItemLib<gobj::Sfx> lib;

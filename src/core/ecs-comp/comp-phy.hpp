@@ -500,6 +500,9 @@ struct PhyThrust
     float thrustMainMax;
     float thrustManeuverMax;
     float maxSpd;
+    // Local thrust of the last tick, sent to the clients. The other values are
+    // already reset at this time.
+    glm::vec2 thrustApplied = {0.0f, 0.0f};
 
     void setThrustLocal(vec2 th, Transform& tr)
     {

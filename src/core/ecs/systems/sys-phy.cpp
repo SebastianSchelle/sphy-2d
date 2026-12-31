@@ -317,6 +317,7 @@ void sysPhyThrustImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
             physicsBody.acc += thrustApply / physicsBody.mass;
 
             // Reset thrust after each update cycle
+            phyThrust.thrustApplied = phyThrust.thrustLocal;
             phyThrust.torque = 0.0f;
             phyThrust.thrustGlobal = vec2(0.0f);
             phyThrust.thrustLocal = vec2(0.0f);

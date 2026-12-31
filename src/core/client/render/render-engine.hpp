@@ -8,6 +8,7 @@
 #include <config-manager.hpp>
 #include <item-lib.hpp>
 #include <magic_enum/magic_enum.hpp>
+#include <particle-system.hpp>
 #include <shader.hpp>
 #include <spine-integration.hpp>
 #include <star-parallax.hpp>
@@ -306,6 +307,8 @@ class RenderEngine
                   float width,
                   bool hit,
                   uint32_t seed);
+    /** Light, drawn below ships and asteroids */
+    void drawParticles(const std::vector<ParticleInstance>& particles);
     void drawFullScreenTriangles(bgfx::ViewId viewId,
                                  ShaderHandle shaderHandle);
     void drawBlueprintGridBackground(bgfx::ViewId viewId,
@@ -390,6 +393,7 @@ class RenderEngine
     ShaderHandle shaderHandleShapes = ShaderHandle::Invalid();
     ShaderHandle shaderHandleTexRect = ShaderHandle::Invalid();
     ShaderHandle shaderHandleBeam = ShaderHandle::Invalid();
+    ShaderHandle shaderHandleParticle = ShaderHandle::Invalid();
     TextureHandle textureHandleFallback = TextureHandle::Invalid();
 
     tim::Timepoint startTime;

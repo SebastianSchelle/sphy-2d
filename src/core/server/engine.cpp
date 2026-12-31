@@ -106,6 +106,8 @@ Engine::Engine(const sphy::CmdLinOptionsServer& options,
             config, 1000.0f, "engine", "events", "radius", "beam-hit"),
         .turretFireRadius = CFG_FLOAT(
             config, 1000.0f, "engine", "events", "radius", "turret-fire"),
+        .thrusterRadius = CFG_FLOAT(
+            config, 1000.0f, "engine", "events", "radius", "thruster"),
         .collisionRadius = CFG_FLOAT(
             config, 1000.0f, "engine", "events", "radius", "collision"),
         .realtimeZoomThr = realtimeZoomThr,
@@ -1105,7 +1107,11 @@ void Engine::clientUpd(long frametime)
                     clientInfo->lastClientUpdRealtime,
                     intRealtime,
                     frametime,
-                    [&]() { clientUpdRealtime(clientInfo, frametime); });
+                    [&]()
+                    {
+                        clientUpdRealtime(clientInfo, frametime);
+                        clientUpdAudibleShips(clientInfo, frametime);
+                    });
                 if (clientInfo->dbgOverlays != dbgdraw::NoOverlays)
                 {
                     DO_PERIODIC_U_EXTNOW(
@@ -1330,7 +1336,7 @@ void Engine::clientUpdRealtimeAddObjectdata(prot::MsgComposer& mc,
     }
     if (thrust)
     {
-        mc.ser->object(thrust->thrustLocal);
+        mc.ser->object(thrust->thrustApplied);
     }
     if (turret)
     {
@@ -1512,6 +1518,89 @@ void Engine::clientUpdRealtime(def::ClientInfo* clientInfo, long frametime)
                 {
                     mcEcs.execute(sendQueue);
                 }
+            }
+        }
+    }
+}
+
+void Engine::clientUpdAudibleShips(def::ClientInfo* clientInfo, long frametime)
+{
+    const auto& tl = clientInfo->clientViewRect.tl;
+    const auto& br = clientInfo->clientViewRect.br;
+    const auto& ws = world.getWorldShape();
+    // clientUpdRealtime() has already sent the ships in this area
+    constexpr float margin = 100.0f;
+    const float radius = eventDispatcher.config.thrusterRadius;
+    if (radius <= margin)
+    {
+        return;
+    }
+    const int64_t n = (int64_t)std::ceil(radius / ws.sectorSize);
+    const uint32_t firstX = std::max<int64_t>(0, (int64_t)tl.pos.x - n);
+    const uint32_t firstY = std::max<int64_t>(0, (int64_t)tl.pos.y - n);
+    const uint32_t lastX =
+        std::min<int64_t>((int64_t)ws.numSectorX - 1, (int64_t)br.pos.x + n);
+    const uint32_t lastY =
+        std::min<int64_t>((int64_t)ws.numSectorY - 1, (int64_t)br.pos.y + n);
+    const uint32_t tlSector = world.sectorCoordsToId(tl.pos);
+    const uint32_t brSector = world.sectorCoordsToId(br.pos);
+    for (uint32_t secX = firstX; secX <= lastX; ++secX)
+    {
+        for (uint32_t secY = firstY; secY <= lastY; ++secY)
+        {
+            auto* sector = world.getSectorByCoords(secX, secY);
+            if (!sector)
+            {
+                continue;
+            }
+            const vec2 p1 = world.translateCoords(
+                tl.sectorPos, tlSector, sector->getId());
+            const vec2 p2 = world.translateCoords(
+                br.sectorPos, brSector, sector->getId());
+            const vec2 lower = glm::min(p1, p2);
+            const vec2 upper = glm::max(p1, p2);
+            const con::AABB sent{.lower = lower - margin,
+                                 .upper = upper + margin};
+            const bool sectorSent = secX >= tl.pos.x && secX <= br.pos.x
+                                    && secY >= tl.pos.y && secY <= br.pos.y;
+            auto* reg = sector->getRegistry()->getRegistry();
+
+            prot::MsgComposer mc(net::SendType::UDP,
+                                 clientInfo->connectData.udpEndpoint);
+            mc.startCommand(prot::cmd::UPD_ECS_REALTIME, 0);
+            mc.ser->value4b(sector->getId());
+            mc.ser->value8b(frametime);
+            sector->queryBroadphase(
+                {.lower = lower - radius, .upper = upper + radius},
+                [&](const world::BpUserData& data)
+                {
+                    if (data.type != world::BpUserType::Ecs)
+                    {
+                        return;
+                    }
+                    const auto entity = data.data.ent;
+                    const auto* thrust = reg->try_get<ecs::PhyThrust>(entity);
+                    if (!thrust || thrust->thrustApplied == vec2(0.0f))
+                    {
+                        return;
+                    }
+                    const auto* bp = reg->try_get<ecs::Broadphase>(entity);
+                    if (sectorSent && bp && sent.overlaps(bp->fatAABB))
+                    {
+                        return;
+                    }
+                    clientUpdRealtimeAddObjectdata(
+                        mc,
+                        reg,
+                        sector,
+                        frametime,
+                        entity,
+                        reg->get<ecs::EntityId>(entity));
+                });
+            if (mc.ser->adapter().currentWritePos()
+                > prot::MsgComposer::HeaderSize + 12)
+            {
+                mc.execute(sendQueue);
             }
         }
     }
