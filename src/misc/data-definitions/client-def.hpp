@@ -90,6 +90,8 @@ class ClientInfo
     long lastClientUpdDebug = 0;
     uint16_t dbgOverlays = 0;  // subscribed overlays, see debug-draw.hpp
     ThirdPersonControl thirdPersonControl;
+    uint8_t controlReleaseId = 0;      // see ThirdPersonControl
+    ecs::EntityId playerTurretEntity;  // ship whose turrets are controlled
 
     void addWorkFunction(work::WorkFunction workFunction)
     {

@@ -49,8 +49,8 @@ struct Hull
     static constexpr string NAME = "hull";
 
     Hull() : hp(0.0f) {}
-    Hull(size_t slotCnt, float hp, GenericHandle hullHandle)
-        : hp(hp), hullHandle(hullHandle)
+    Hull(size_t slotCnt, float hp, float shield, GenericHandle hullHandle)
+        : hullHandle(hullHandle), hp(hp), shield(shield)
     {
         modules.resize(slotCnt);
         for (size_t i = 0; i < slotCnt; i++)
@@ -73,11 +73,25 @@ struct Hull
     std::vector<ModuleRef> modules;
     GenericHandle hullHandle;
     float hp;
+    float shield = 0.0f;  // maximum of both: see gobj::Hull
 };
+
+/**
+ * The shield absorbs the damage first.
+ * @return false if the hull is destroyed
+ */
+inline bool applyDamage(Hull& hull, float damage)
+{
+    const float absorbed = std::min(hull.shield, damage);
+    hull.shield -= absorbed;
+    hull.hp = std::max(0.0f, hull.hp - (damage - absorbed));
+    return hull.hp > 0.0f;
+}
 
 #define SER_HULL                                                               \
     SOBJ(o.hullHandle);                                                        \
     S4b(o.hp);                                                                 \
+    S4b(o.shield);                                                             \
     SOBJ(o.modules);
 EXT_SER(Hull, SER_HULL)
 EXT_DES(Hull, SER_HULL)
@@ -191,7 +205,11 @@ EXT_DES(Item, SER_ITEM)
 
 }  // namespace ecs
 
-EXT_FMT(ecs::Hull, "(hullHandle: {}, hull: {})", o.hullHandle, o.hp);
+EXT_FMT(ecs::Hull,
+        "(hullHandle: {}, hull: {}, shield: {})",
+        o.hullHandle,
+        o.hp,
+        o.shield);
 EXT_FMT(ecs::Module, "(moduleHandle: {})", o.moduleHandle);
 EXT_FMT(ecs::Station, "(hp: {})", o.hp);
 EXT_FMT(ecs::StationPart, "(stationPartHandle: {})", o.stationPartHandle);

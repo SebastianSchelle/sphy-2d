@@ -3,10 +3,46 @@
 
 #include <GLFW/glfw3.h>
 #include <initializer_list>
+#include <memory>
+#include <optional>
 #include <std-inc.hpp>
 
 namespace ui
 {
+
+/** Buttons as in GLFW_GAMEPAD_BUTTON_*, the triggers are buttons as well */
+enum class GamepadInput : uint8_t
+{
+    A,
+    B,
+    X,
+    Y,
+    LeftBumper,
+    RightBumper,
+    Back,
+    Start,
+    Guide,
+    LeftThumb,
+    RightThumb,
+    DpadUp,
+    DpadRight,
+    DpadDown,
+    DpadLeft,
+    LeftTrigger,
+    RightTrigger,
+    Count,
+};
+/** Name in the config, e.g. "left-trigger" */
+std::optional<GamepadInput> parseGamepadInput(const string& name);
+
+enum class GamepadStickAxis : uint8_t
+{
+    LeftX,  // right is positive
+    LeftY,  // up is positive
+    RightX,
+    RightY,
+    Count,
+};
 
 struct InputEvent
 {
@@ -48,9 +84,20 @@ struct InputEvent
     {
         float value;
     };
-    typedef std::
-        variant<KeyData, MouseWheelData, MouseButtonData, MouseAxisData>
-            EventData;
+    struct GamepadButtonData
+    {
+    };
+    struct GamepadAxisData
+    {
+        float value;  // -1..1, without the deadzone
+    };
+    typedef std::variant<KeyData,
+                         MouseWheelData,
+                         MouseButtonData,
+                         MouseAxisData,
+                         GamepadButtonData,
+                         GamepadAxisData>
+        EventData;
     typedef std::function<bool(const EventData& eventData)> EventCallback;
 
     struct Key
@@ -92,7 +139,29 @@ struct InputEvent
         uint8_t axis;
         EventCallback callback;
     };
-    typedef std::variant<Key /*, MouseWheel, MouseButton, MouseAxis*/> Event;
+    struct GamepadButton
+    {
+        static Identifier encodeIdentifier(Environment environment,
+                                           GamepadInput button,
+                                           uint8_t action);
+        Identifier encodeIdentifier(Environment environment) const;
+        GamepadInput button;
+        uint8_t action = GLFW_PRESS;
+        EventCallback callback;
+    };
+    /** Called with GamepadAxisData each time the value changes */
+    struct GamepadAxis
+    {
+        static Identifier encodeIdentifier(Environment environment,
+                                           GamepadStickAxis axis);
+        Identifier encodeIdentifier(Environment environment) const;
+        GamepadStickAxis axis;
+        EventCallback callback;
+    };
+    typedef std::variant<Key,
+                         GamepadButton,
+                         GamepadAxis /*, MouseWheel, MouseButton, MouseAxis*/>
+        Event;
 
     Identifier identifier = INVALID_ID;
     Identifier master = INVALID_ID;
@@ -111,9 +180,40 @@ struct InputEvent
     }
 };
 
+/**
+ * Something the user can do with any of its bindings (keys or buttons of the
+ * controller). It ends when none of them is pressed anymore.
+ */
+struct InputAction
+{
+    struct KeyBinding
+    {
+        uint16_t key;
+        uint8_t modifiers = 0;
+    };
+    typedef std::variant<KeyBinding, GamepadInput> Binding;
+    typedef std::function<void()> Callback;
+
+    string id;  // to change the controller button in the config
+    string name;
+    string description;
+    vector<Binding> bindings;
+    Callback onPress;
+    Callback onRelease = nullptr;
+};
+
 class UserInput
 {
   public:
+    /**
+     * Returns the controller button for the action, nullopt if it has none.
+     * @param def  button which is set in the code
+     */
+    typedef std::function<std::optional<GamepadInput>(
+        const string& actionId,
+        std::optional<GamepadInput> def)>
+        ButtonConfig;
+
     UserInput();
     ~UserInput();
     InputEvent::Identifier
@@ -128,19 +228,36 @@ class UserInput
               const std::string& description,
               const InputEvent::Event& event,
               const InputEvent::Identifier& master = InputEvent::INVALID_ID);
-    void addKeyPressReleasePairs(
-        std::initializer_list<InputEvent::Environment> environments,
-        const string& name,
-        const std::string& description,
-        const uint16_t keyPress,
-        const uint8_t modifiers,
-        const InputEvent::EventCallback& callbackPress,
-        const InputEvent::EventCallback& callbackRelease);
+    /** Adds the press and release events for all bindings of the action */
+    void addAction(std::initializer_list<InputEvent::Environment> environments,
+                   const InputAction& action);
+    /** Has to be set before the actions are added */
+    void setButtonConfig(ButtonConfig config)
+    {
+        buttonConfig = std::move(config);
+    }
+    /**
+     * Ends all pressed actions of the environment and centers the axes. To be
+     * called when it is left, because it does not get the release events.
+     */
+    void releaseAll(InputEvent::Environment environment);
     bool processEvent(const InputEvent::Identifier& identifier,
                       const InputEvent::EventData& eventData);
 
   private:
+    struct ActionState
+    {
+        InputEvent::Environment environment;
+        uint32_t pressed = 0;  // one bit for each binding
+        InputAction::Callback onRelease;
+    };
+    void addBinding(const std::shared_ptr<ActionState>& state,
+                    const InputAction& action,
+                    size_t idx);
+
     std::unordered_map<InputEvent::Identifier, InputEvent> events;
+    vector<std::shared_ptr<ActionState>> actions;
+    ButtonConfig buttonConfig;
 };
 
 }  // namespace ui

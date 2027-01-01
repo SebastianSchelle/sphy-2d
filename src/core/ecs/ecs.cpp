@@ -210,7 +210,7 @@ entt::entity EcsClient::getEntity(EntityId entityId, bool reqIfNone)
 {
     if (!validId(entityId))
     {
-        if (reqIfNone)
+        if (reqIfNone && entityId != EntityId::Invalid())
         {
             prot::MsgComposer mcomp(net::SendType::TCP, nullptr);
             mcomp.startCommand(prot::cmd::REQ_ALL_COMPONENTS, 0);

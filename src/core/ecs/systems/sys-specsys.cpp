@@ -10,14 +10,119 @@
 #include "sys-phy.hpp"
 #include "turret-def.hpp"
 #include <cmath>
+#include <comp-struct.hpp>
 #include <event-dispatcher.hpp>
 #include <lib-collider.hpp>
 #include <mod-manager.hpp>
 #include <sys-specsys.hpp>
 #include <world.hpp>
+#include <wreck.hpp>
 
 namespace ecs
 {
+
+/** Part of the damage which has an effect on ships */
+static inline float getShipDamageFactor(def::DamageType type)
+{
+    switch (type)
+    {
+        case def::DamageType::Mining:
+            return 0.1f;  // made for stone
+        case def::DamageType::Repair:
+        case def::DamageType::Collector:
+            return 0.0f;
+        default:
+            return 1.0f;
+    }
+}
+
+/** Removes the components of one entity, which can be in any sector */
+template <typename F>
+static inline void
+stripEntity(PtrHandle* ptrHandle, const EntityId& entityId, F&& strip)
+{
+    const auto* slot = ptrHandle->registryMapping->getEntity(entityId);
+    auto* sector = slot ? ptrHandle->world->getSector(slot->sectorId) : nullptr;
+    if (!sector)
+    {
+        return;
+    }
+    auto* reg = sector->getRegistry()->getRegistry();
+    const auto entity = slot->entity;
+    if (const auto* ai = reg->try_get<Ai>(entity))
+    {
+        const ai::TaskStackHandle stack(ai->stackHandle);
+        if (stack.isValid())
+        {
+            sector->getTaskSystem().destroyTaskStack(stack);
+        }
+    }
+    // Other beams are switched off by sysBeamPhysics
+    if (const auto* collector = reg->try_get<Collector>(entity))
+    {
+        sector->beamPool.destroyObject(collector->beamHandle);
+    }
+    strip(sector, *reg, entity);
+}
+
+static inline void makeWreck(PtrHandle* ptrHandle, const EntityId& entityId)
+{
+    std::vector<ModuleRef> modules;
+    stripEntity(
+        ptrHandle,
+        entityId,
+        [&](world::Sector* sector, auto& reg, entt::entity entity)
+        {
+            if (const auto* hull = reg.template try_get<Hull>(entity))
+            {
+                modules = hull->modules;
+            }
+            LG_D("Ship {} destroyed", entityId);
+            wreck::stripShip(reg, entity);
+            const float duration = ptrHandle->wreckLifetime;
+            reg.template emplace_or_replace<Lifetime>(
+                entity, Lifetime{.lifetime = duration, .duration = duration});
+            ptrHandle->events->push(
+                {.event = {.time = ptrHandle->simTime,
+                           .sectorId = sector->getId(),
+                           .data = event::ShipWrecked{.entity = entityId,
+                                                      .duration = duration}}});
+        });
+    for (const auto& module : modules)
+    {
+        stripEntity(ptrHandle,
+                    module.entityId,
+                    [](world::Sector*, auto& reg, entt::entity entity)
+                    { wreck::stripModule(reg, entity); });
+    }
+}
+
+static inline void damageShip(PtrHandle* ptrHandle,
+                              world::Sector* sector,
+                              const entt::entity ship,
+                              float damage)
+{
+    auto reg = sector->getRegistry()->getRegistry();
+    auto* hull = reg->try_get<Hull>(ship);
+    const auto* entityId = reg->try_get<EntityId>(ship);
+    // Several projectiles can hit in the same tick
+    if (!hull || !entityId || damage <= 0.0f || hull->hp <= 0.0f)
+    {
+        return;
+    }
+    if (!applyDamage(*hull, damage))
+    {
+        // Later, modules can still be in another sector
+        sector->addSingleThreadedTask([id = *entityId](PtrHandle* ptrHandle)
+                                      { makeWreck(ptrHandle, id); });
+    }
+    ptrHandle->events->push(
+        {.event = {.time = ptrHandle->simTime,
+                   .sectorId = sector->getId(),
+                   .data = event::HullState{.entity = *entityId,
+                                            .hp = hull->hp,
+                                            .shield = hull->shield}}});
+}
 
 static inline void projColliderAction(PtrHandle* ptrHandle,
                                       world::Sector* sector,
@@ -42,6 +147,13 @@ static inline void projColliderAction(PtrHandle* ptrHandle,
                         * ptrHandle->miningRate;
             damageAndMine(*asteroid, ptrHandle, sector, dmg, other, collPos);
         }
+        break;
+        case CollisionLayer::Ship:
+            damageShip(ptrHandle,
+                       sector,
+                       other,
+                       projData.dmg * getShipDamageFactor(projData.damageType));
+            break;
         default:
             break;
     }
@@ -53,8 +165,11 @@ static inline void beamColliderAction(PtrHandle* ptrHandle,
                                       const entt::entity other,
                                       const gobj::Beam& beamData,
                                       const vec2& collPos,
+                                      uint32_t beamIdx,
                                       float dt)
 {
+    // Ships are damaged in steps, each one is sent to the clients
+    constexpr uint32_t kShipDamageFrames = 6;
     auto reg = sector->getRegistry()->getRegistry();
     switch (collLayer)
     {
@@ -72,6 +187,17 @@ static inline void beamColliderAction(PtrHandle* ptrHandle,
             damageAndMine(
                 *asteroid, ptrHandle, sector, dps * dt, other, collPos);
         }
+        break;
+        case CollisionLayer::Ship:
+            if ((ptrHandle->frameCnt + beamIdx) % kShipDamageFrames == 0)
+            {
+                damageShip(ptrHandle,
+                           sector,
+                           other,
+                           beamData.dps * dt * float(kShipDamageFrames)
+                               * getShipDamageFactor(beamData.damageType));
+            }
+            break;
         default:
             break;
     }
@@ -302,7 +428,8 @@ void sysBeamPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
             const auto slot =
                 ptrHandle->registryMapping->getEntity(beam.collExcept);
             const vec2 lastHitPos = beam.point2;
-            if (!slot || slot->sectorId != sector->getId())
+            if (!slot || slot->sectorId != sector->getId()
+                || wreck::isWreck(*reg, slot->entity))
             {
                 // The ship was destroyed or left the sector, so the turret can
                 // not switch off this beam anymore
@@ -384,6 +511,7 @@ void sysBeamPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                                        data.data.ent,
                                        *beamData,
                                        hit.hitPoint,
+                                       handle.toGenericHandle().idx,
                                        dt);
                 }
             }

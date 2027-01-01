@@ -60,6 +60,36 @@ readShip(const entt::registry& reg, entt::entity entity, avoid::Ship& ship)
     return true;
 }
 
+/**
+ * True if a ship follows another one. Then it keeps the distance on its own and
+ * none of them evades. False if the leader flies towards its follower.
+ */
+static bool isFollowing(const entt::registry& reg,
+                        entt::entity follower,
+                        entt::entity leader)
+{
+    constexpr float kMaxApproachSpd = 5.0f;  // [m/s]
+    const auto* moveCtrl = reg.try_get<MoveCtrl>(follower);
+    const auto* leaderId = reg.try_get<EntityId>(leader);
+    if (!moveCtrl || !leaderId
+        || moveCtrl->moveMode != MoveCtrl::MoveMode::Follow
+        || !moveCtrl->hasTarget() || moveCtrl->follow->target != *leaderId)
+    {
+        return false;
+    }
+    const auto* tr = reg.try_get<Transform>(follower);
+    const auto* leaderTr = reg.try_get<Transform>(leader);
+    const auto* leaderPhy = reg.try_get<PhysicsBody>(leader);
+    if (!tr || !leaderTr)
+    {
+        return false;
+    }
+    const vec2 diff = tr->pos - leaderTr->pos;
+    return !leaderPhy
+           || glm::dot(leaderPhy->vel, diff)
+                  <= kMaxApproachSpd * glm::length(diff);
+}
+
 /** True if other runs the avoidance too and is the one which has to evade */
 static bool
 givesWay(const entt::registry& reg, entt::entity other, const avoid::Ship& ship)
@@ -68,8 +98,7 @@ givesWay(const entt::registry& reg, entt::entity other, const avoid::Ship& ship)
     const auto* moveCtrl = reg.try_get<MoveCtrl>(other);
     avoid::Ship otherShip;
     return collAvoid && collAvoid->active && collAvoid->canEvade && moveCtrl
-           && moveCtrl->moveMode == MoveCtrl::MoveMode::MoveTo
-           && readShip(reg, other, otherShip)
+           && moveCtrl->hasTarget() && readShip(reg, other, otherShip)
            && avoid::hasToGiveWay(otherShip, ship);
 }
 
@@ -114,7 +143,8 @@ static void findObstacles(const SafetyArgs& args,
             if (data.type != world::BpUserType::Ecs
                 || data.data.ent == args.entity
                 || !canCollide(
-                    *args.reg, args.entity, data.data.ent, args.ptrHandle))
+                    *args.reg, args.entity, data.data.ent, args.ptrHandle)
+                || isFollowing(*args.reg, data.data.ent, args.entity))
             {
                 return;
             }
@@ -138,7 +168,8 @@ static void findObstacles(const SafetyArgs& args,
                              : nullptr;
         const bool exists = id && *id == fast.id;
         if (!exists
-            || canCollide(*args.reg, args.entity, fast.entity, args.ptrHandle))
+            || (canCollide(*args.reg, args.entity, fast.entity, args.ptrHandle)
+                && !isFollowing(*args.reg, fast.entity, args.entity)))
         {
             add(exists ? fast.entity : entt::null, fast.aabb, fast.vel);
         }
@@ -154,16 +185,23 @@ static void findObstacles(const SafetyArgs& args,
     for (size_t i = 0; i < num; ++i)
     {
         auto& obst = obstacles.emplace_back(found[i].obst);
-        obst.givesWay = found[i].entity != entt::null
-                        && givesWay(*args.reg, found[i].entity, ship);
+        if (found[i].entity != entt::null)
+        {
+            obst.followed =
+                isFollowing(*args.reg, args.entity, found[i].entity);
+            obst.givesWay =
+                !obst.followed && givesWay(*args.reg, found[i].entity, ship);
+        }
     }
 }
 
 /**
  * Distance at which the ship has to stop, because something is in the way at
  * the target itself when it arrives. 0 if the target is free.
+ * @param targetVel  if the target moves
  */
 static float calcBlockedRadius(const avoid::Ship& ship,
+                               const vec2& targetVel,
                                const std::vector<avoid::Obstacle>& obstacles)
 {
     const auto halfDiag = [](const con::AABB& box)
@@ -176,16 +214,17 @@ static float calcBlockedRadius(const avoid::Ship& ship,
         return 0.0f;
     }
     float radius = 0.0f;
-    con::AABB atTarget = ship.aabb.move(ship.target - ship.pos);
+    const vec2 target = ship.target + targetVel * arrival;
+    con::AABB atTarget = ship.aabb.move(target - ship.pos);
     atTarget.fatten(avoidParams.safetyDist);
     for (const auto& obst : obstacles)
     {
         const con::AABB then = obst.aabb.move(obst.vel * arrival);
-        if (atTarget.overlaps(then))
+        if (!obst.followed && atTarget.overlaps(then))
         {
             radius = std::max(radius,
                               selfRadius + halfDiag(then)
-                                  + glm::distance(ship.target, then.center()));
+                                  + glm::distance(target, then.center()));
         }
     }
     return radius;
@@ -220,8 +259,13 @@ static void avoidCollisions(const SafetyArgs& args)
         + moveCtrl.spPos.sectorPos;
     static thread_local std::vector<avoid::Obstacle> obstacles;
     findObstacles(args, ship, obstacles);
-    moveCtrl.blockedRadius = calcBlockedRadius(ship, obstacles);
+    const vec2 targetVel = moveCtrl.moveMode == MoveCtrl::MoveMode::Follow
+                               ? moveCtrl.follow->vel
+                               : vec2(0.0f);
+    moveCtrl.blockedRadius = calcBlockedRadius(ship, targetVel, obstacles);
     ship.targetRadius = moveCtrl.blockedRadius;
+    // A moving target can not be reached now, look ahead
+    ship.target += targetVel * avoidParams.horizon;
 
     const bool emergency = (active && moveCtrl.override->emergency)
                            || avoid::isEmergency(ship, obstacles, avoidParams);
@@ -267,8 +311,7 @@ void sysSafetyImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
         [&](auto entity, const EntityId&, MoveCtrl& moveCtrl)
         {
             auto& override = moveCtrl.override;
-            if (moveCtrl.moveMode != MoveCtrl::MoveMode::MoveTo
-                || moveCtrl.nodePassed)
+            if (!moveCtrl.hasTarget() || moveCtrl.nodePassed)
             {
                 override.reset();
                 moveCtrl.blockedRadius = 0.0f;

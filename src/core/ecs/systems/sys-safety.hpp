@@ -12,7 +12,7 @@ namespace ecs
 /**
  * Safety functions work on top of the task stack. They may temporarily replace
  * the target of a moving object (MoveCtrl::override), its task does not notice
- * that. Only for objects which are controlled by a task (MoveMode::MoveTo).
+ * that. Only for objects which fly to a target (MoveCtrl::hasTarget()).
  *
  * New functions are added to the list in sys-safety.cpp.
  */

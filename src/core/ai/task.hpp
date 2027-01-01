@@ -45,6 +45,54 @@ struct TaskFunArgs
 
 typedef TaskFunResult (*TaskFunction)(TaskFunArgs* args);
 
+/**
+ * Simple measure how far a task is, only has to increase while it makes
+ * progress. Tasks with a function
+ *     TaskProgress getProgress(TaskFunArgs* args) const;
+ * are removed if there is no progress for some time. It is called after each
+ * run of the task, so it has to be cheap.
+ */
+struct TaskProgress
+{
+    uint32_t step = 0;   // e.g. index of the waypoint, a change is progress
+    float value = 0.0f;  // e.g. negative distance [m], higher is better
+};
+
+/** Checks if a task still makes progress */
+class TaskWatchdog
+{
+  public:
+    /** Smaller improvements are only noise, e.g. of a blocked ship */
+    static constexpr float kMinImprovement = 1.0f;
+
+    /**
+     * @param now, timeout  [us]
+     * @return  false if there was no progress for longer than timeout
+     */
+    bool update(const TaskProgress& progress, long now, long timeout)
+    {
+        if (!started || progress.step != best.step
+            || progress.value >= best.value + kMinImprovement)
+        {
+            started = true;
+            best = progress;
+            lastImprovement = now;
+            return true;
+        }
+        return now - lastImprovement <= timeout;
+    }
+    /** Has to be called when another task starts */
+    void reset()
+    {
+        started = false;
+    }
+
+  private:
+    bool started = false;
+    TaskProgress best;
+    long lastImprovement = 0;
+};
+
 }  // namespace ai
 
 #endif

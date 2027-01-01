@@ -9,7 +9,17 @@
 namespace gfx
 {
 
-/** Glowing particle. It moves in a straight line until its life is over. */
+/** Appearance in shader/muzzle, the number is sent to the shader */
+enum class ParticleKind : uint8_t
+{
+    Fire,   // light, power is the amount of it
+    Smoke,  // for this and the following kinds power is the opacity
+    Spark,  // light
+    Stone,
+    Metal,
+};
+
+/** Glowing particle, smoke or debris, it exists until its life is over */
 struct Particle
 {
     glm::dvec2 pos;  // global position [m], so sector borders do not matter
@@ -22,14 +32,19 @@ struct Particle
     float age = 0.0f;
     uint32_t colorABGR;
     float power;  // amount of light
-    float seed;   // 0..1, for different shapes
+    float seed;   // 0..1 (exclusive), for different shapes
+    // The speed gets closer to drift, e.g. the gas around a moving ship
+    float drag = 0.0f;                       // [1/s]
+    glm::vec2 drift = {0.0f, 0.0f};          // [m/s]
+    float spin = 0.0f;                       // rotation of dir [rad/s]
+    ParticleKind kind = ParticleKind::Fire;  // ignored by shader/particle
 };
 
 /** Data for the GPU, see shader/particle */
 struct ParticleInstance
 {
     glm::vec4 posDir;  // position relative to the origin, direction
-    glm::vec4 shape;   // length, width, age (0..1), seed
+    glm::vec4 shape;   // length, width, age (0..1), seed + kind
     glm::vec4 color;   // rgb, power
 };
 
@@ -58,6 +73,22 @@ class ParticleSystem
   private:
     size_t maxParticles;
     std::vector<Particle> particles;
+    std::vector<ParticleInstance> instances;
+};
+
+/** Particles of turrets and impacts, all are drawn at once */
+struct EffectParticles
+{
+    ParticleSystem solid{12288};  // smoke and debris
+    ParticleSystem light{8192};   // fire and sparks, drawn on top
+
+    void emit(const Particle& particle);
+    void update(float dt);
+    void clear();
+    const std::vector<ParticleInstance>&
+    createInstances(const glm::dvec2& origin);
+
+  private:
     std::vector<ParticleInstance> instances;
 };
 

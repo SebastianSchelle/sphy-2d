@@ -1,5 +1,6 @@
 #include "coll-avoidance.hpp"
 #include <gtest/gtest.h>
+#include <hit-and-run.hpp>
 #include <random>
 
 using namespace ecs;
@@ -65,6 +66,30 @@ struct Sim
         changes += now != active || maneuver.side * side < 0;
         active = now;
         side = maneuver.side;
+    }
+
+    /** Same as sysMoveCtrl without a safety function */
+    void follow(const vec2& leader, const vec2& leaderVel, float dist)
+    {
+        const float s = std::sin(rot);
+        const float c = std::cos(rot);
+        const vec2 velLocal = smath::rotateVec2(vel, -s, c);
+        const vec2 want = nav::calcFollowVel(
+            {.toTarget = smath::rotateVec2(leader - pos, -s, c),
+             .targetVel = smath::rotateVec2(leaderVel, -s, c),
+             .dist = dist,
+             .maxSpd = maxSpd},
+            maxAcc);
+        const vec2 acc = kGain * (nav::limitSlide(want, velLocal) - velLocal);
+        const float scale = std::max(
+            {1.0f, std::fabs(acc.x) / maxAcc.x, std::fabs(acc.y) / maxAcc.y});
+        vel += smath::rotateVec2(acc / scale, s, c) * kDt;
+        pos += vel * kDt;
+        const vec2 dir = glm::length(want) > 8.0f
+                             ? smath::rotateVec2(want, s, c)
+                             : leader - pos;
+        const float err = smath::angleError(std::atan2(-dir.x, dir.y), rot);
+        rot += std::clamp(err, -1.5f * kDt, 1.5f * kDt);
     }
 
     void move(const nav::Leg* leg = nullptr)
@@ -263,6 +288,161 @@ TEST(Navigation, DoesNotCircleAroundNode)
         }
         EXPECT_TRUE(reached) << spd;
     }
+}
+
+TEST(Navigation, FollowKeepsDistance)
+{
+    constexpr float kDist = 50.0f;
+    // Standing, moving away, to the side and towards the follower
+    for (const vec2 vel : {vec2(0, 0), vec2(0, 60), vec2(60, 0), vec2(0, -4)})
+    {
+        Sim ship{.pos = vec2(0.0f)};
+        vec2 leader(0, 600);
+        float minDist = 1e9f;
+        for (int i = 0; i < 60 * 60; ++i)
+        {
+            leader += vel * kDt;
+            ship.follow(leader, vel, kDist);
+            minDist = std::min(minDist, glm::distance(leader, ship.pos));
+        }
+        EXPECT_NEAR(glm::distance(leader, ship.pos), kDist, 5.0f) << vel.x;
+        EXPECT_LT(glm::distance(ship.vel, vel), 1.0f) << vel.x;
+        EXPECT_GT(minDist, kDist - 10.0f) << vel.x;
+    }
+}
+
+TEST(Navigation, FollowTurningAndStoppingLeader)
+{
+    // Flies a circle and brakes
+    Sim ship{.pos = vec2(0.0f)};
+    vec2 leader(0, 100);
+    for (int i = 0; i < 90 * 60; ++i)
+    {
+        const float time = float(i) * kDt;
+        const float spd =
+            std::clamp(50.0f - 20.0f * (time - 60.0f), 0.0f, 50.0f);
+        const vec2 vel =
+            spd * vec2(std::sin(0.15f * time), std::cos(0.15f * time));
+        leader += vel * kDt;
+        ship.follow(leader, vel, 50.0f);
+        const float dist = glm::distance(leader, ship.pos);
+        ASSERT_GT(dist, 30.0f) << time;
+        // It catches up first
+        ASSERT_TRUE(time < 20.0f || dist < 70.0f) << time << " " << dist;
+    }
+    EXPECT_LT(glm::length(ship.vel), 0.5f);
+    EXPECT_NEAR(glm::distance(leader, ship.pos), 50.0f, 5.0f);
+}
+
+TEST(Navigation, FollowBacksOffSlowlyAndRespectsSpeed)
+{
+    const vec2 acc(20, 40);
+    const vec2 tooClose = nav::calcFollowVel(
+        {.toTarget = {0, 10}, .targetVel = {}, .dist = 80, .maxSpd = 200}, acc);
+    EXPECT_LT(tooClose.y, 0.0f);
+    EXPECT_GE(tooClose.y, -5.0f);
+    const vec2 faster = nav::calcFollowVel({.toTarget = {0, 5000},
+                                            .targetVel = {0, 300},
+                                            .dist = 80,
+                                            .maxSpd = 200},
+                                           acc);
+    EXPECT_NEAR(glm::length(faster), 200.0f, 0.01f);
+    // Exactly at the same position
+    const vec2 same = nav::calcFollowVel(
+        {.toTarget = {}, .targetVel = {}, .dist = 80, .maxSpd = 200}, acc);
+    EXPECT_TRUE(std::isfinite(same.x) && std::isfinite(same.y));
+}
+
+TEST(Navigation, ThrustFadesOutAtHighestSpeed)
+{
+    // The drag allows 100 m/s with this thrust: 1000 N / (100 kg * 0.1)
+    const auto effect = [](const vec2& vel, float maxSpd)
+    { return nav::calcThrustEffect({0, 1000}, vel, 100.0f, maxSpd, 0.1f); };
+    EXPECT_EQ(effect({0, 0}, 1000), 1.0f);
+    EXPECT_EQ(effect({0, 80}, 1000), 1.0f);
+    EXPECT_GT(effect({0, 90}, 1000), 0.0f);
+    EXPECT_LT(effect({0, 90}, 1000), 1.0f);
+    EXPECT_EQ(effect({0, 99}, 1000), 0.0f);
+    // Limited by the ship
+    EXPECT_EQ(effect({0, 50}, 50), 0.0f);
+    // Brakes or changes the direction
+    EXPECT_EQ(effect({0, -99}, 1000), 1.0f);
+    EXPECT_EQ(effect({99, 0}, 1000), 1.0f);
+}
+
+TEST(Navigation, HitAndRun)
+{
+    constexpr float kSize = 30.0f;
+    constexpr float kRange = 400.0f;
+    for (const vec2 targetVel : {vec2(0, 0), vec2(20, 10)})
+    {
+        for (const vec2 maxAcc : {vec2(50, 50), vec2(12, 12)})
+        {
+            Sim ship{.pos = vec2(0.0f), .maxAcc = maxAcc};
+            vec2 target(0, 900);
+            ai::HitAndRun tactics;
+            ai::HitAndRun::Course course;
+            auto last = tactics.getPhase();
+            int passes = 0;
+            float minDist = 1e9f;
+            float maxDist = 0.0f;
+            vec2 start = ship.pos;
+            for (int i = 0; i < 180 * 60; ++i)
+            {
+                target += targetVel * kDt;
+                if (i % 10 == 0)
+                {
+                    start = ship.pos;
+                    course =
+                        tactics.update({.toTarget = target - ship.pos,
+                                        .targetVel = targetVel,
+                                        .vel = ship.vel,
+                                        .size = kSize,
+                                        .range = kRange,
+                                        .time = long(float(i) * kDt * 1e6f)});
+                    const auto phase = tactics.getPhase();
+                    if (phase != last && last == ai::HitAndRun::Phase::Attack)
+                    {
+                        ++passes;
+                        // Close enough to hit it
+                        EXPECT_LT(glm::distance(target, ship.pos), 200.0f);
+                    }
+                    last = phase;
+                }
+                ship.target = start + course.node;
+                nav::Leg leg = flyby(course.posError);
+                leg.toNext = course.next - course.node;
+                ship.move(&leg);
+                if (nav::hasPassed(
+                        ship.target - ship.pos, ship.vel, kDt, course.posError))
+                {
+                    tactics.setNodeReached();
+                }
+                const float dist = glm::distance(target, ship.pos);
+                minDist = std::min(minDist, dist);
+                maxDist = std::max(maxDist, dist);
+            }
+            EXPECT_GE(passes, 4) << maxAcc.x;
+            EXPECT_GT(minDist, kSize) << maxAcc.x;
+            EXPECT_GT(maxDist, kRange) << maxAcc.x;
+            EXPECT_LT(maxDist, 2000.0f) << maxAcc.x;
+        }
+    }
+}
+
+TEST(Avoidance, DoesNotEvadeFollowedShip)
+{
+    Sim ship{.pos = vec2(0.0f), .vel = vec2(0, 80), .target = vec2(0, 400)};
+    avoid::Obstacle leader{.aabb = boxAt({0, 120}, 10), .vel = vec2(0, 30)};
+    ship.think({leader});
+    EXPECT_TRUE(ship.active);
+    leader.followed = true;
+    Sim follower{.pos = vec2(0.0f), .vel = vec2(0, 80), .target = vec2(0, 400)};
+    follower.think({leader});
+    EXPECT_FALSE(follower.active);
+    // Others are still evaded, without hitting the followed one
+    follower.think({leader, {.aabb = boxAt({0, 60}, 10), .vel = vec2(0.0f)}});
+    EXPECT_TRUE(follower.active);
 }
 
 TEST(Avoidance, FreeWayIsDirect)

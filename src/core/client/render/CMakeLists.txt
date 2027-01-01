@@ -5,6 +5,8 @@ target_sources(sphy_client_render INTERFACE
     texture.cpp
     particle-system.cpp
     thruster-fire.cpp
+    muzzle-fire.cpp
+    impact-fx.cpp
     shader.cpp
 )
 

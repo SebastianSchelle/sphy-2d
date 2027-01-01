@@ -1154,7 +1154,8 @@ std::map<string, YAML::Node> readSfxYaml(const YAML::Node& node)
     {
         const string key = entry.first.as<string>("");
         if (key.starts_with("sfx-") || key.starts_with("fire-")
-            || key == "color" || key == "exhaust")
+            || key.starts_with("impact-") || key == "color" || key == "exhaust"
+            || key == "muzzle")
         {
             sfx[key] = entry.second;
         }
@@ -6138,11 +6139,13 @@ bool ModdingTools::saveHullDataToPath(const string& path)
     // Not editable here, keep it from the existing file
     try
     {
-        const YAML::Node exhausts =
-            YAML::LoadFile(path)["hull"][key]["reverse-exhausts"];
-        if (exhausts)
+        const YAML::Node oldNode = YAML::LoadFile(path)["hull"][key];
+        for (const char* oldKey : {"reverse-exhausts", "shieldpoints"})
         {
-            hullNode["reverse-exhausts"] = exhausts;
+            if (oldNode[oldKey])
+            {
+                hullNode[oldKey] = oldNode[oldKey];
+            }
         }
     }
     catch (const YAML::Exception&)

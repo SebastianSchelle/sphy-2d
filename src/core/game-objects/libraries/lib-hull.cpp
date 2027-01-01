@@ -63,6 +63,7 @@ Hull Hull::fromYaml(const YAML::Node& node,
     TRY_YAML_DICT(hull.name, node["name"], "");
     TRY_YAML_DICT(hull.description, node["description"], "");
     TRY_YAML_DICT(hull.hullpoints, node["hullpoints"], 100.0f);
+    TRY_YAML_DICT(hull.shieldpoints, node["shieldpoints"], 0.0f);
     TRY_YAML_DICT(hull.mass, node["mass"], 1.0f);
     TRY_YAML_DICT(hull.internalGyroTorque, node["internal-gyro-torque"], 10000.0f);
     for (const auto& exhaustNode : node["reverse-exhausts"])

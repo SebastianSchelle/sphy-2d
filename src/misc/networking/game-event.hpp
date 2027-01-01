@@ -52,6 +52,7 @@ struct TurretFire
     GenericHandle turret;  // module library
     vec2 pos;              // barrel exit
     vec2 dir;              // unit vector
+    vec2 vel = vec2(0.0f, 0.0f);  // of the ship
 };
 
 /** A turret switched on a beam */
@@ -86,6 +87,24 @@ struct Collision
     float energy;  // kinetic energy of this movement
 };
 
+/** Sent to all clients if a ship was damaged, see ecs::Hull */
+struct HullState
+{
+    ecs::EntityId entity;
+    float hp;
+    float shield;
+};
+
+/**
+ * A ship was destroyed and is a wreck from now on, see ecs::wreck. Sent to all
+ * clients.
+ */
+struct ShipWrecked
+{
+    ecs::EntityId entity;
+    float duration;  // until the wreck is removed [s]
+};
+
 /** The index is the type sent to the client, only append */
 using Data = std::variant<ProjectileHit,
                           BeamHitStart,
@@ -93,7 +112,9 @@ using Data = std::variant<ProjectileHit,
                           TurretFire,
                           BeamStart,
                           BeamStop,
-                          Collision>;
+                          Collision,
+                          HullState,
+                          ShipWrecked>;
 
 struct Event
 {
@@ -130,7 +151,8 @@ EXT_DES(BeamHitStop, SER_EVENT_BEAM_HIT_STOP)
 #define SER_EVENT_TURRET_FIRE                                                  \
     SOBJ(o.turret);                                                            \
     SOBJ(o.pos);                                                               \
-    SOBJ(o.dir);
+    SOBJ(o.dir);                                                               \
+    SOBJ(o.vel);
 EXT_SER(TurretFire, SER_EVENT_TURRET_FIRE)
 EXT_DES(TurretFire, SER_EVENT_TURRET_FIRE)
 
@@ -161,6 +183,19 @@ EXT_DES(BeamStop, SER_EVENT_BEAM_STOP)
     S4b(o.energy);
 EXT_SER(Collision, SER_EVENT_COLLISION)
 EXT_DES(Collision, SER_EVENT_COLLISION)
+
+#define SER_EVENT_HULL_STATE                                                   \
+    SOBJ(o.entity);                                                            \
+    S4b(o.hp);                                                                 \
+    S4b(o.shield);
+EXT_SER(HullState, SER_EVENT_HULL_STATE)
+EXT_DES(HullState, SER_EVENT_HULL_STATE)
+
+#define SER_EVENT_SHIP_WRECKED                                                 \
+    SOBJ(o.entity);                                                            \
+    S4b(o.duration);
+EXT_SER(ShipWrecked, SER_EVENT_SHIP_WRECKED)
+EXT_DES(ShipWrecked, SER_EVENT_SHIP_WRECKED)
 
 template <typename S> void writeEvent(S& ser, const Event& ev)
 {

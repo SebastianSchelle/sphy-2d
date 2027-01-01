@@ -17,7 +17,7 @@ struct Collider
     static Collider fromYaml(const YAML::Node& node,
                              mod::ResourceMap& resourceMap);
 
-    float getSimpleMaxDist()
+    float getSimpleMaxDist() const
     {
         float max = 0.0f;
         for (auto& vertex : vertices)

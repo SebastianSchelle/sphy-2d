@@ -82,6 +82,21 @@ ThrusterFire ThrusterFire::fromYaml(const YAML::Node& node)
     return fire;
 }
 
+MuzzleFire MuzzleFire::fromYaml(const YAML::Node& node)
+{
+    MuzzleFire muzzle;
+    if (!node || !node.IsMap())
+    {
+        return muzzle;
+    }
+    TRY_YAML_DICT(muzzle.fireColor, node["fire-color"], muzzle.fireColor);
+    TRY_YAML_DICT(muzzle.fireWidth, node["fire-width"], muzzle.fireWidth);
+    TRY_YAML_DICT(muzzle.fireLength, node["fire-length"], muzzle.fireLength);
+    TRY_YAML_DICT(muzzle.smokeColor, node["smoke-color"], muzzle.smokeColor);
+    TRY_YAML_DICT(muzzle.smokeSize, node["smoke-size"], muzzle.smokeSize);
+    return muzzle;
+}
+
 MainThruster MainThruster::fromYaml(const YAML::Node& node,
                                     const con::ItemLib<gobj::Sfx>& sfxLib)
 {
@@ -203,6 +218,7 @@ Turret Turret::fromYaml(const YAML::Node& node,
     turret.minAngle = smath::degToRad(minAngleDeg);
     turret.maxAngle = smath::degToRad(maxAngleDeg);
 
+    turret.muzzle = MuzzleFire::fromYaml(node["muzzle"]);
     turret.sfxFire = SfxRef::fromYaml(node, "sfx-fire", sfxLib);
     turret.sfxOn = SfxRef::fromYaml(node, "sfx-on", sfxLib);
     turret.sfxOff = SfxRef::fromYaml(node, "sfx-off", sfxLib);

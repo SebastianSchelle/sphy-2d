@@ -140,6 +140,7 @@ const uint16_t SLOW_DUMP = 0x0007;
 const uint16_t REQ_ALL_COMPONENTS = 0x0008;
 const uint16_t SEL_CMD_MOVETO = 0x0009;
 const uint16_t NOTIFY_CLIENT_READY = 0x000A;
+const uint16_t SEL_CMD_COLLECT = 0x000B;
 const uint16_t ACTIVE_ENTITY_SWITCHED = 0x000C;
 const uint16_t ALL_ENTT_COMPONENTS = 0x000D;
 const uint16_t ACTIVE_SECTOR_UPDATE = 0x000E;
@@ -156,7 +157,9 @@ const uint16_t UPD_GEN_INFO = 0x0018;
 const uint16_t HANDSHAKE = 0x0019;
 const uint16_t SHUTDOWN = 0x0020;
 const uint16_t GAME_EVENTS = 0x0021;  // see game-event.hpp
-
+const uint16_t SEL_CMD_FOLLOW = 0x0022;
+const uint16_t SEL_CMD_ATTACK = 0x0023;
+const uint16_t CONTROL_RELEASED = 0x0024;  // see def::ThirdPersonControl
 
 
 const uint16_t SEND_DATA_PROJ = 0x1000;

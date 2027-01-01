@@ -423,7 +423,8 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                                 event::TurretFire{
                                     .turret = moduleHandle.toGenericHandle(),
                                     .pos = exit,
-                                    .dir = fireDirection(rot)});
+                                    .dir = fireDirection(rot),
+                                    .vel = parVel});
                         }
                     }
                     break;

@@ -111,6 +111,12 @@ ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship, uint32_t idx)
     auto* reg = sector->getRegistry()->getRegistry();
     objb::Physics::velocity(reg, slot->entity, ship.place.vel);
 
+    if (auto* hull = reg->try_get<ecs::Hull>(slot->entity))
+    {
+        hull->hp *= ship.hull;
+        hull->shield *= ship.shield;
+    }
+
     std::vector<ai::taskdata::Waypoint> waypoints;
     for (const auto& wp : ship.waypoints)
     {
@@ -143,6 +149,9 @@ ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship, uint32_t idx)
         case Task::UniversePatrol:
             setDefaultTask(sector, entityId, ai::taskdata::UniversePatrol{});
             break;
+        case Task::Hunt:
+            setDefaultTask(sector, entityId, ai::taskdata::Hunt{});
+            break;
         case Task::Patrol:
             setDefaultTask(
                 sector,
@@ -165,12 +174,19 @@ ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship, uint32_t idx)
     }
 
     if (const auto* hull = reg->try_get<ecs::Hull>(slot->entity);
-        hull && !ship.turretsActive)
+        hull && ship.turrets != ShipSetup::Turrets::Active)
     {
+        ai::taskdata::TaskData task = ai::taskdata::Idle{};
+        if (ship.turrets == ShipSetup::Turrets::Player)
+        {
+            using ai::taskdata::Turret;
+            task = Turret{.config = {.mode = Turret::Mode::Player,
+                                     .configData = Turret::ConfigPlayer{}}};
+        }
         for (const auto& module : hull->modules)
         {
             // Only turrets have an own task
-            setDefaultTask(sector, module.entityId, ai::taskdata::Idle{});
+            setDefaultTask(sector, module.entityId, task);
         }
     }
 

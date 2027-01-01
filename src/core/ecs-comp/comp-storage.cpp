@@ -70,20 +70,32 @@ void Storage::updateStatsFromEntity(entt::entity entity,
     }
 }
 
+uint32_t Storage::calcFittingQuantity(const gobj::Item& item) const
+{
+    if (item.storageType >= gobj::ItemStorageType::NumStorageTypes)
+    {
+        LG_E("Invalid storage type: {}", item.storageType);
+        return 0;
+    }
+    const auto& volume = cargo[static_cast<size_t>(item.storageType)];
+    const float spaceLeft = volume.capacity - volume.used;
+    if (spaceLeft <= 0.0f)
+    {
+        return 0;
+    }
+    // Also limits items without volume
+    constexpr float kMaxQuantity = 1e9f;
+    return static_cast<uint32_t>(
+        std::min(spaceLeft / std::max(item.volume, 1e-9f), kMaxQuantity));
+}
+
 uint32_t Storage::tryAddItem(const gobj::ItemHandle& itemHandle,
                              const gobj::Item& item,
                              uint32_t quantity)
 {
     const gobj::ItemStorageType storageType = item.storageType;
-    if (storageType >= gobj::ItemStorageType::NumStorageTypes)
-    {
-        LG_E("Invalid storage type: {}", storageType);
-        return false;
-    }
-    uint32_t spaceLeft = (cargo[static_cast<size_t>(storageType)].capacity
-                          - cargo[static_cast<size_t>(storageType)].used)
-                         / item.volume;
-    uint32_t quantityToAdd = std::min(spaceLeft, quantity);
+    const uint32_t quantityToAdd =
+        std::min(calcFittingQuantity(item), quantity);
     if (quantityToAdd <= 0)
     {
         return 0;

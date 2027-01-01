@@ -46,6 +46,7 @@
 #include <version.hpp>
 #include <work-distributor.hpp>
 #include <work-sequencer.hpp>
+#include <wreck.hpp>
 
 namespace sphys
 {
@@ -92,8 +93,13 @@ Engine::Engine(const sphy::CmdLinOptionsServer& options,
         CFG_FLOAT(config, 0.01f, "engine", "mining", "mining-rate");
     ptrHandle->itemLifetime =
         CFG_FLOAT(config, 600.0f, "engine", "items", "item-lifetime");
+    ptrHandle->wreckLifetime =
+        CFG_FLOAT(config, 180.0f, "engine", "wrecks", "lifetime");
     ptrHandle->volumeMultiplier =
         CFG_FLOAT(config, 1.0f, "engine", "modules", "volume-multiplier");
+    ptrHandle->taskTimeout =
+        (long)(CFG_FLOAT(config, 60.0f, "engine", "ai", "task-timeout")
+               * 1000000.0f);
     int updThreads = CFG_UINT(config, 2.0f, "engine", "proc", "threads");
     maxFps = CFG_FLOAT(config, 600.0f, "engine", "proc", "max-fps");
     intAutosave = (long)(CFG_FLOAT(config, 10.0f, "engine", "autosave") * 60.0f
@@ -268,6 +274,15 @@ void Engine::engineLoop()
 
 void Engine::initPost() {}
 
+bool Engine::isShipAlive(ecs::EntityId entityId)
+{
+    const auto* slot = registryMapping.getEntity(entityId);
+    auto* sector = slot ? world.getSector(slot->sectorId) : nullptr;
+    return sector
+           && !ecs::wreck::isWreck(*sector->getRegistry()->getRegistry(),
+                                   slot->entity);
+}
+
 void Engine::update(float dt)
 {
     ptrHandle->frameCnt++;
@@ -276,6 +291,27 @@ void Engine::update(float dt)
     {
         def::ClientInfo* clientInfo = clientLib.getItem(handle);
         auto& thrdCtrl = clientInfo->thirdPersonControl;
+        if (clientInfo->activeEntity != ecs::EntityId::Invalid()
+            && !isShipAlive(clientInfo->activeEntity))
+        {
+            LG_I("Ship of client {} was destroyed", clientInfo->name);
+            clientInfo->activeEntity = ecs::EntityId::Invalid();
+            thrdCtrl = {};
+            prot::MsgComposer mcomp(net::SendType::TCP,
+                                    clientInfo->connectData.connection);
+            mcomp.startCommand(prot::cmd::ACTIVE_ENTITY_SWITCHED, 0);
+            mcomp.ser->object(clientInfo->activeEntity);
+            mcomp.execute(sendQueue);
+        }
+        if (clientInfo->activeEntity == ecs::EntityId::Invalid())
+        {
+            continue;
+        }
+        if (clientInfo->playerTurretEntity != clientInfo->activeEntity)
+        {
+            clientInfo->playerTurretEntity = clientInfo->activeEntity;
+            setPlayerTurrets(clientInfo->activeEntity);
+        }
         if (thrdCtrl.flags
             & (def::ThirdPersonControl::FLG_DRIVE_MANUAL
                | def::ThirdPersonControl::FLG_TURN_MANUAL
@@ -329,9 +365,23 @@ void Engine::update(float dt)
                                    phyThrust->thrustMainMax),
                         *transform);
                 }
-                if (thrdCtrl.torque == 0.0f)
+                const bool useRate =
+                    thrdCtrl.flags & def::ThirdPersonControl::FLG_TURN_RATE;
+                const auto* body = reg->try_get<ecs::PhysicsBody>(slot->entity);
+                if ((useRate ? thrdCtrl.turnRate : thrdCtrl.torque) == 0.0f)
                 {
                     moveCtrl->turnMode = ecs::MoveCtrl::TurnMode::Brake;
+                }
+                else if (useRate && body)
+                {
+                    constexpr float reactionTime = 0.15f;  // [s]
+                    const float rate = std::clamp(thrdCtrl.turnRate,
+                                                  -phyThrust->maxRotVel,
+                                                  phyThrust->maxRotVel);
+                    moveCtrl->turnMode = ecs::MoveCtrl::TurnMode::None;
+                    phyThrust->setTorque(body->inertia
+                                         * ((rate - body->rotVel) / reactionTime
+                                            + ptrHandle->angDrag * rate));
                 }
                 else
                 {
@@ -812,52 +862,71 @@ void Engine::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
                 cmddes.object(entityId);
                 cmddes.object(sectorCoords);
                 cmddes.value1b(*((uint8_t*)&moveToFlags));
-                auto slot = registryMapping.getEntity(entityId);
-                if (!slot)
-                {
-                    LG_W("Could not find entityId");
-                    return;
-                }
-                auto sector = world.getSector(slot->sectorId);
-                if (!sector)
-                {
-                    LG_W("Could not find sector");
-                    return;
-                }
-                // todo: check if allowed
-                auto* reg = sector->getRegistry()->getRegistry();
-                auto* ai = reg->try_get<ecs::Ai>(slot->entity);
-                if (ai)
-                {
-                    ai::TaskSystem* entityTaskSystem = &taskSystem;
-                    if (auto* sectorId =
-                            reg->try_get<ecs::SectorId>(slot->entity))
-                    {
-                        if (sectorId->id != world::INVALID_SECTOR_ID)
-                        {
-                            if (auto* sector = world.getSector(sectorId->id))
-                            {
-                                entityTaskSystem = &sector->getTaskSystem();
-                            }
-                        }
-                    }
-                    ai::TaskStackHandle stackHandle(ai->stackHandle);
-                    if (moveToFlags.queue)
-                    {
-                        entityTaskSystem->addTaskLast(
-                            stackHandle,
+                addShipTask(entityId,
                             ai::taskdata::Goto{
-                                .config = {.target = {.pos = sectorCoords}}});
-                    }
-                    else
-                    {
-                        entityTaskSystem->addTaskReplaceAll(
-                            stackHandle,
-                            ai::taskdata::Goto{
-                                .config = {.target = {.pos = sectorCoords}}});
-                    }
-                    ai->nextRunFrame = ptrHandle->frameCnt + 1;
+                                .config = {.target = {.pos = sectorCoords}}},
+                            moveToFlags.queue);
+            }
+            break;
+        }
+        case prot::cmd::SEL_CMD_COLLECT:
+        {
+            if (sendType == net::SendType::TCP && (flags & CMD_FLAG_RESP) == 0)
+            {
+                ecs::EntityId entityId;
+                uint32_t sectorId;
+                GenericHandle32 itemHandle;
+                prot::cmd::MoveToFlags moveToFlags;
+                cmddes.object(entityId);
+                cmddes.value4b(sectorId);
+                cmddes.object(itemHandle);
+                cmddes.value1b(*((uint8_t*)&moveToFlags));
+                auto* sector = world.getSector(sectorId);
+                const auto* item = sector ? sector->itemPool.getObject(
+                                                opool::ItemHandle(itemHandle))
+                                          : nullptr;
+                if (!item)
+                {
+                    LG_D("Item to collect does not exist anymore");
+                    break;
                 }
+                addShipTask(
+                    entityId,
+                    ai::taskdata::CollectItem{
+                        .config = {.sectorId = sectorId,
+                                   .item = itemHandle,
+                                   .pos = {.pos = sector->getCoords(),
+                                           .sectorPos = item->transform.pos}}},
+                    moveToFlags.queue);
+            }
+            break;
+        }
+        case prot::cmd::SEL_CMD_FOLLOW:
+        case prot::cmd::SEL_CMD_ATTACK:
+        {
+            if (sendType == net::SendType::TCP && (flags & CMD_FLAG_RESP) == 0)
+            {
+                ecs::EntityId entityId;
+                ecs::EntityId target;
+                prot::cmd::MoveToFlags moveToFlags;
+                cmddes.object(entityId);
+                cmddes.object(target);
+                cmddes.value1b(*((uint8_t*)&moveToFlags));
+                if (entityId == target || !registryMapping.getEntity(target))
+                {
+                    LG_D("Entity {} can not be followed or attacked", target);
+                    break;
+                }
+                ai::taskdata::TaskData task;
+                if (cmd == prot::cmd::SEL_CMD_ATTACK)
+                {
+                    task = ai::taskdata::Attack{.config = {.target = target}};
+                }
+                else
+                {
+                    task = ai::taskdata::Follow{.config = {.target = target}};
+                }
+                addShipTask(entityId, task, moveToFlags.queue);
             }
             break;
         }
@@ -878,6 +947,11 @@ void Engine::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
                 def::ThirdPersonControl& thirdPersonControl =
                     clientInfo->thirdPersonControl;
                 cmddes.object(thirdPersonControl);
+                if (thirdPersonControl.releaseId
+                    != clientInfo->controlReleaseId)
+                {
+                    thirdPersonControl.release(clientInfo->controlReleaseId);
+                }
                 handleThirdPersonControl(clientInfo, tcpConnection);
             }
             break;
@@ -1978,21 +2052,22 @@ void Engine::markPlayerSectors()
     for (auto& clientHandle : activeClientHandles)
     {
         def::ClientInfo* clientInfo = clientLib.getItem(clientHandle);
-        clientInfo->clearActiveSectors();
         if (clientInfo)
         {
-            if (clientInfo->activeEntity != ecs::EntityId::Invalid())
+            clientInfo->clearActiveSectors();
+            auto slot = registryMapping.getEntity(clientInfo->activeEntity);
+            if (!slot && world.getSector(clientInfo->currentSector))
             {
-                auto slot = registryMapping.getEntity(clientInfo->activeEntity);
-                if (!slot)
-                {
-                    return;
-                }
+                // The ship was destroyed, the player still sees its last sector
+                clientInfo->addActiveSector(clientInfo->currentSector);
+            }
+            if (slot)
+            {
                 const float sectorSize = world.getWorldShape().sectorSize;
                 auto sector = world.getSector(slot->sectorId);
                 if (!sector)
                 {
-                    return;
+                    continue;
                 }
                 auto reg = sector->getRegistry()->getRegistry();
                 ecs::SectorId* sectorId =
@@ -2079,11 +2154,94 @@ void Engine::markPlayerSectors()
 }
 
 
+void Engine::addShipTask(ecs::EntityId entityId,
+                         const ai::taskdata::TaskData& task,
+                         bool queue)
+{
+    const auto slot = registryMapping.getEntity(entityId);
+    auto* sector = slot ? world.getSector(slot->sectorId) : nullptr;
+    if (!sector)
+    {
+        LG_W("Could not find entity {} or its sector", entityId);
+        return;
+    }
+    // todo: check if allowed
+    auto* ai =
+        sector->getRegistry()->getRegistry()->try_get<ecs::Ai>(slot->entity);
+    if (!ai)
+    {
+        return;
+    }
+    const ai::TaskStackHandle stackHandle(ai->stackHandle);
+    if (queue)
+    {
+        sector->getTaskSystem().addTaskLast(stackHandle, task);
+    }
+    else
+    {
+        sector->getTaskSystem().addTaskReplaceAll(stackHandle, task);
+    }
+    // The command ends the manual control, until the player steers again
+    ai->active = true;
+    for (const auto& handle : connectedClientHandles)
+    {
+        if (auto* client = clientLib.getItem(handle);
+            client && client->activeEntity == entityId)
+        {
+            client->thirdPersonControl.release(++client->controlReleaseId);
+            // The client would send its last control again
+            prot::MsgComposer mcomp(net::SendType::TCP,
+                                    client->connectData.connection);
+            mcomp.startCommand(prot::cmd::CONTROL_RELEASED, 0);
+            mcomp.ser->value1b(client->controlReleaseId);
+            mcomp.execute(sendQueue);
+            // Stops the weapons
+            handleThirdPersonControl(client, client->connectData.connection);
+        }
+    }
+    ai->nextRunFrame = ptrHandle->frameCnt + 1;
+}
+
+void Engine::setPlayerTurrets(ecs::EntityId shipId)
+{
+    using ai::taskdata::Turret;
+    const auto slot = registryMapping.getEntity(shipId);
+    auto* sector = slot ? world.getSector(slot->sectorId) : nullptr;
+    auto* reg = sector ? sector->getRegistry()->getRegistry() : nullptr;
+    const auto* hull = reg ? reg->try_get<ecs::Hull>(slot->entity) : nullptr;
+    if (!hull)
+    {
+        return;
+    }
+    const Turret task{.config = {.mode = Turret::Mode::Player,
+                                 .configData = Turret::ConfigPlayer{}}};
+    for (const auto& module : hull->modules)
+    {
+        const auto turretSlot = registryMapping.getEntity(module.entityId);
+        auto* ai = module.slotType == gobj::ModuleType::Turret && turretSlot
+                           && turretSlot->sectorId == slot->sectorId
+                       ? reg->try_get<ecs::Ai>(turretSlot->entity)
+                       : nullptr;
+        auto* stack = ai ? sector->getTaskSystem().getTaskStack(ai->stackHandle)
+                         : nullptr;
+        if (stack)
+        {
+            stack->setDefaultTask(task);
+            stack->addTaskReplaceAll(task);
+            ai->nextRunFrame = ptrHandle->frameCnt;
+        }
+    }
+}
+
 void Engine::handleThirdPersonControl(def::ClientInfo* clientInfo,
                                       net::TcpConnection* conn)
 {
     def::ThirdPersonControl& tpc = clientInfo->thirdPersonControl;
     ecs::EntityId entityId = clientInfo->activeEntity;
+    if (entityId == ecs::EntityId::Invalid())
+    {
+        return;  // the ship was destroyed
+    }
     auto slot = registryMapping.getEntity(entityId);
     if (!slot)
     {
@@ -2101,7 +2259,7 @@ void Engine::handleThirdPersonControl(def::ClientInfo* clientInfo,
     auto* ai = reg->try_get<ecs::Ai>(slot->entity);
     bool shutdownAi = tpc.flags
                       & (def::ThirdPersonControl::FLG_DRIVE_MANUAL
-                         | def::ThirdPersonControl::FLG_DRIVE_MANUAL
+                         | def::ThirdPersonControl::FLG_TURN_MANUAL
                          | def::ThirdPersonControl::FLG_FIRE_WEAPONS);
     if (ai && shutdownAi)
     {

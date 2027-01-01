@@ -224,6 +224,7 @@ target_include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/helper
     ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/networking
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ecs/systems
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ai/combat
     ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/bitsery/include
     ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/glm
     ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/entt/src
@@ -234,6 +235,8 @@ add_executable(
     test/test-client-sync.cpp
     src/core/client/render/particle-system.cpp
     src/core/client/render/thruster-fire.cpp
+    src/core/client/render/muzzle-fire.cpp
+    src/core/client/render/impact-fx.cpp
 )
 target_link_libraries(
     test-client-sync
@@ -302,6 +305,34 @@ target_include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/entt/src
 )
 
+add_executable(
+    test-user-input
+    test/test-user-input.cpp
+    src/core/client/ui/user-input.cpp
+    src/core/client/ui/gamepad.cpp
+    src/core/client/ui/crosshair.cpp
+)
+target_link_libraries(
+    test-user-input
+    PRIVATE
+    helper
+    glfw
+    ${TEST_LIBS}
+)
+target_include_directories(
+    test-user-input
+    PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/helper
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/data-definitions
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ai
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ecs-comp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/client/ui
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/magic_enum/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/bitsery/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/glm
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/entt/src
+)
+
 include(GoogleTest)
 gtest_discover_tests(test-shelf-allocator)
 gtest_discover_tests(test-coll-sweep)
@@ -310,3 +341,4 @@ gtest_discover_tests(test-navigation)
 gtest_discover_tests(test-client-sync)
 gtest_discover_tests(test-world-setup)
 gtest_discover_tests(test-audio)
+gtest_discover_tests(test-user-input)

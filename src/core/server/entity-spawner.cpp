@@ -102,6 +102,7 @@ ecs::Hull* EntitySpawner::addHull(entt::entity entity,
         entity,
         ecs::Hull(hull->slots.size(),
                   hull->hullpoints,
+                  hull->shieldpoints,
                   hullHandle.toGenericHandle()));
 }
 
@@ -132,7 +133,7 @@ ecs::Lifetime* EntitySpawner::addLifetime(entt::entity entity, float lifetime)
 {
     auto& reg = ecs_.getRegistry();
     return &reg.emplace_or_replace<ecs::Lifetime>(
-        entity, ecs::Lifetime{.lifetime = lifetime});
+        entity, ecs::Lifetime{.lifetime = lifetime, .duration = lifetime});
 }
 
 ecs::Collider* EntitySpawner::addCollider(

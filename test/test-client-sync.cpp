@@ -1,11 +1,15 @@
 #include <camera-follow.hpp>
 #include <client-pool-obj.hpp>
+#include <comp-struct.hpp>
 #include <event-queue.hpp>
 #include <gtest/gtest.h>
+#include <impact-fx.hpp>
+#include <muzzle-fire.hpp>
 #include <obj-pool-client.hpp>
 #include <space-dust.hpp>
 #include <star-parallax.hpp>
 #include <thruster-fire.hpp>
+#include <wreck.hpp>
 
 using Interpol = InterpolData<opool::vec2Mixer>;
 using ProjPool = opool::OpoolClient<opool::ProjClient>;
@@ -177,6 +181,16 @@ TEST(GameEvent, SerializeMultiple)
                                                 .pos = {5.0f, 6.0f},
                                                 .speed = 7.0f,
                                                 .energy = 8.0f}});
+    event::writeEvent(ser,
+                      {.time = 10,
+                       .sectorId = 9,
+                       .data = event::HullState{
+                           .entity = {1, 2}, .hp = 3.0f, .shield = 4.0f}});
+    event::writeEvent(
+        ser,
+        {.time = 11,
+         .sectorId = 9,
+         .data = event::ShipWrecked{.entity = {3, 4}, .duration = 5.0f}});
     const size_t size = ser.adapter().writtenBytesCount();
     bitsery::Deserializer<InputAdapter> des{InputAdapter{buf.begin(), size}};
     event::Event ev;
@@ -201,6 +215,13 @@ TEST(GameEvent, SerializeMultiple)
     EXPECT_EQ(std::get<event::Collision>(ev.data).type2,
               ecs::CollisionLayer::Asteroid);
     EXPECT_EQ(std::get<event::Collision>(ev.data).energy, 8.0f);
+    ASSERT_TRUE(event::readEvent(des, ev));
+    EXPECT_EQ(std::get<event::HullState>(ev.data).entity, ecs::EntityId(1, 2));
+    EXPECT_EQ(std::get<event::HullState>(ev.data).shield, 4.0f);
+    ASSERT_TRUE(event::readEvent(des, ev));
+    EXPECT_EQ(std::get<event::ShipWrecked>(ev.data).entity,
+              ecs::EntityId(3, 4));
+    EXPECT_EQ(std::get<event::ShipWrecked>(ev.data).duration, 5.0f);
     EXPECT_EQ(des.adapter().currentReadPos(), size);
 }
 
@@ -486,4 +507,192 @@ TEST(CameraFollow, JumpsAndClockChanges)
     // No time has passed, or it goes back
     EXPECT_EQ(follow.update(glm::dvec2{5001.0, 0.0}, 0.0, 100.0)->x, 5001.0);
     EXPECT_EQ(follow.update(glm::dvec2{5000.0, 0.0}, -0.01, 100.0)->x, 5000.0);
+}
+
+static const gfx::MuzzleFire::Shot kShot = {.pos = {1e6, 0.0},
+                                            .dir = {0.0f, 1.0f},
+                                            .vel = {200.0f, 0.0f},
+                                            .fireColorABGR = 0xff3c96ff,
+                                            .fireWidth = 1.0f,
+                                            .fireLength = 6.0f,
+                                            .smokeColorABGR = 0x80a0a0a0,
+                                            .smokeSize = 3.0f};
+
+TEST(MuzzleFire, GoesForwardAndMovesWithTheShip)
+{
+    gfx::MuzzleFire muzzle;
+    gfx::EffectParticles effects;
+    muzzle.fire(kShot, 1.0f, effects);
+    ASSERT_GT(effects.light.size(), 10u);
+    ASSERT_GT(effects.solid.size(), 2u);
+    for (int i = 0; i < 6; ++i)
+    {
+        effects.update(0.01f);
+    }
+    for (const auto& p : effects.solid.getParticles())
+    {
+        EXPECT_EQ(p.kind, gfx::ParticleKind::Smoke);
+        EXPECT_GT(p.pos.y, 0.0);
+        EXPECT_NEAR(p.pos.x, 1e6 + 12.0, 3.0);
+    }
+    for (int i = 0; i < 200; ++i)
+    {
+        effects.update(0.01f);
+    }
+    EXPECT_EQ(effects.light.size() + effects.solid.size(), 0u);
+}
+
+TEST(MuzzleFire, SizeZeroSwitchesItOff)
+{
+    gfx::MuzzleFire muzzle;
+    gfx::EffectParticles effects;
+    auto shot = kShot;
+    shot.fireLength = 0.0f;
+    shot.smokeSize = 0.0f;
+    muzzle.fire(shot, 1.0f, effects);
+    EXPECT_TRUE(effects.createInstances({0.0, 0.0}).empty());
+}
+
+TEST(ParticleSystem, DragDoesNotDependOnFrameRate)
+{
+    const auto run = [](int steps)
+    {
+        gfx::ParticleSystem system;
+        gfx::Particle p{};
+        p.vel = {100.0f, 0.0f};
+        p.drift = {10.0f, 0.0f};
+        p.drag = 5.0f;
+        p.life = 2.0f;
+        system.emit(p);
+        for (int i = 0; i < steps; ++i)
+        {
+            system.update(1.0f / float(steps));
+        }
+        return system.getParticles().at(0).pos.x;
+    };
+    EXPECT_NEAR(run(10), run(200), 0.01);
+}
+
+static size_t countKind(const gfx::EffectParticles& effects,
+                        gfx::ParticleKind kind)
+{
+    size_t num = 0;
+    for (const auto* system : {&effects.solid, &effects.light})
+    {
+        for (const auto& p : system->getParticles())
+        {
+            num += p.kind == kind;
+        }
+    }
+    return num;
+}
+
+TEST(ImpactFx, DebrisDependsOnTarget)
+{
+    using Material = gfx::ImpactFx::Material;
+    using Kind = gfx::ParticleKind;
+    gfx::ImpactFx fx;
+    for (const auto material :
+         {Material::Unknown, Material::Stone, Material::Metal})
+    {
+        gfx::EffectParticles effects;
+        fx.projectile({.pos = {1e6, 0.0},
+                       .normal = {0.0f, 1.0f},
+                       .vel = {0.0f, 0.0f},
+                       .material = material,
+                       .size = 1.0f,
+                       .colorABGR = 0xffffffff},
+                      1.0f,
+                      effects);
+        EXPECT_GT(countKind(effects, Kind::Spark), 5u);
+        EXPECT_EQ(countKind(effects, Kind::Stone) > 0,
+                  material == Material::Stone);
+        EXPECT_EQ(countKind(effects, Kind::Metal) > 0,
+                  material == Material::Metal);
+        effects.update(0.1f);
+        for (const auto& p : effects.light.getParticles())
+        {
+            EXPECT_GT(p.pos.y, -0.5);  // away from the surface
+        }
+    }
+}
+
+TEST(ImpactFx, BeamDoesNotDependOnFrameRate)
+{
+    const auto run = [](int fps)
+    {
+        gfx::ImpactFx fx;
+        gfx::EffectParticles effects;
+        size_t num = 0;
+        for (int i = 0; i < 20 * fps; ++i)
+        {
+            effects.clear();
+            fx.beam({.pos = {0.0, 0.0},
+                     .normal = {0.0f, 1.0f},
+                     .vel = {0.0f, 0.0f},
+                     .material = gfx::ImpactFx::Material::Stone,
+                     .size = 1.0f,
+                     .colorABGR = 0xffffffff},
+                    1.0f / float(fps),
+                    1.0f,
+                    effects);
+            num += effects.solid.size() + effects.light.size();
+        }
+        return float(num);
+    };
+    EXPECT_NEAR(run(30) / run(240), 1.0f, 0.15f);
+}
+
+TEST(Hull, ShieldAbsorbsDamageFirst)
+{
+    ecs::Hull hull(0, 100.0f, 30.0f, GenericHandle::Invalid());
+    EXPECT_TRUE(ecs::applyDamage(hull, 20.0f));
+    EXPECT_EQ(hull.shield, 10.0f);
+    EXPECT_EQ(hull.hp, 100.0f);
+    EXPECT_TRUE(ecs::applyDamage(hull, 20.0f));
+    EXPECT_EQ(hull.shield, 0.0f);
+    EXPECT_EQ(hull.hp, 90.0f);
+    EXPECT_FALSE(ecs::applyDamage(hull, 1000.0f));
+    EXPECT_EQ(hull.hp, 0.0f);
+}
+
+TEST(Wreck, KeepsOnlyHullAndLook)
+{
+    entt::registry reg;
+    const auto ship = reg.create();
+    reg.emplace<ecs::Hull>(ship, 0, 10.0f, 0.0f, GenericHandle::Invalid());
+    reg.emplace<ecs::Collider>(ship);
+    reg.emplace<ecs::PhysicsBody>(ship);
+    reg.emplace<ecs::PhyThrust>(ship);
+    reg.emplace<ecs::Storage>(ship);
+    reg.emplace<ecs::tag::Selectable>(ship);
+    EXPECT_FALSE(ecs::wreck::isWreck(reg, ship));
+    ecs::applyDamage(reg.get<ecs::Hull>(ship), 10.0f);
+    EXPECT_TRUE(ecs::wreck::isWreck(reg, ship));
+    ecs::wreck::stripShip(reg, ship);
+    EXPECT_TRUE((reg.all_of<ecs::Hull, ecs::Collider, ecs::PhysicsBody>(ship)));
+    EXPECT_FALSE(
+        (reg.any_of<ecs::PhyThrust, ecs::Storage, ecs::tag::Selectable>(ship)));
+}
+
+TEST(Wreck, BarrelKeepsDirection)
+{
+    entt::registry reg;
+    const auto module = reg.create();
+    reg.emplace<ecs::AnchorFixed>(module, ecs::AnchorFixed{.rot = 1.0f});
+    reg.emplace<ecs::Turret>(module).currentAngle = 0.5f;
+    ecs::wreck::stripModule(reg, module);
+    ecs::wreck::stripModule(reg, module);  // only once
+    EXPECT_FLOAT_EQ(reg.get<ecs::AnchorFixed>(module).rot, 1.5f);
+    EXPECT_FALSE(reg.all_of<ecs::Turret>(module));
+}
+
+TEST(Wreck, Age)
+{
+    ecs::Lifetime lifetime{.lifetime = 200.0f, .duration = 200.0f};
+    EXPECT_FLOAT_EQ(lifetime.getAge(), 0.0f);
+    lifetime.lifetime = 50.0f;
+    EXPECT_FLOAT_EQ(lifetime.getAge(), 0.75f);
+    lifetime.lifetime = -1.0f;
+    EXPECT_FLOAT_EQ(lifetime.getAge(), 1.0f);
 }

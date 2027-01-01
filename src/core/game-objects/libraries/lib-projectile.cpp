@@ -24,6 +24,10 @@ Projectile Projectile::fromYaml(const YAML::Node& node,
     {
         projectile.textures = texturesLib.getHandle(texturesName);
     }
+    TRY_YAML_DICT(
+        projectile.impactSize, node["impact-size"], projectile.impactSize);
+    TRY_YAML_DICT(
+        projectile.impactColor, node["impact-color"], projectile.impactColor);
     projectile.sfxImpact = SfxRef::fromYaml(node, "sfx-impact", sfxLib);
     return projectile;
 }

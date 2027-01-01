@@ -29,6 +29,7 @@ struct Hull
             params.entity,
             ecs::Hull(hull->slots.size(),
                       hull->hullpoints,
+                      hull->shieldpoints,
                       hullHandle.toGenericHandle()));
         return true;
     }
@@ -42,6 +43,7 @@ struct Hull
             params.entity,
             ecs::Hull(hull.slots.size(),
                       hull.hullpoints,
+                      hull.shieldpoints,
                       hullHandle.toGenericHandle()));
         return true;
     }

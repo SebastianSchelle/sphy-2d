@@ -47,7 +47,7 @@ spawn:
     ASSERT_EQ(setup.ships.size(), 2);
     const auto& player = setup.ships[0];
     EXPECT_TRUE(player.player);
-    EXPECT_FALSE(player.turretsActive);
+    EXPECT_EQ(player.turrets, ShipSetup::Turrets::Off);
     EXPECT_EQ(player.place.pos, vec2(1.0f, -2.0f));
     EXPECT_NEAR(player.place.rot, M_PI_2, 1e-5);
     ASSERT_EQ(player.cargo.size(), 1);
@@ -110,6 +110,34 @@ TEST(WorldSetup, ArriveModes)
     EXPECT_EQ(wp[1].margin, 25.0f);
     EXPECT_EQ(wp[2].arrive, Arrive::Align);
     EXPECT_NEAR(wp[2].rot, M_PI_2, 1e-5);
+}
+
+TEST(WorldSetup, Hunt)
+{
+    const auto setup =
+        parse("{spawn: {ships: [{task: hunt, faction: Chads}]}}");
+    EXPECT_EQ(setup.ships[0].task, ShipSetup::Task::Hunt);
+    EXPECT_EQ(setup.ships[0].faction, "Chads");
+}
+
+TEST(WorldSetup, Turrets)
+{
+    const auto setup = parse(R"(
+spawn:
+  ships:
+    - {recipe: War Mosquito}
+    - {recipe: War Mosquito, turrets: player, hull: 0.5, shield: 0}
+)");
+    ASSERT_EQ(setup.ships.size(), 2);
+    EXPECT_EQ(setup.ships[0].turrets, ShipSetup::Turrets::Active);
+    EXPECT_EQ(setup.ships[1].turrets, ShipSetup::Turrets::Player);
+    EXPECT_EQ(setup.ships[0].hull, 1.0f);
+    EXPECT_EQ(setup.ships[1].hull, 0.5f);
+    EXPECT_EQ(setup.ships[1].shield, 0.0f);
+    EXPECT_ANY_THROW(
+        parse("{spawn: {ships: [{recipe: War Mosquito, hull: 0}]}}"));
+    EXPECT_ANY_THROW(
+        parse("{spawn: {ships: [{recipe: War Mosquito, turrets: on}]}}"));
 }
 
 TEST(WorldSetup, Placement)

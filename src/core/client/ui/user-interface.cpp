@@ -561,17 +561,21 @@ void UserInterface::interactShow(const vec2& pos, vector<InteractEntry> entries)
     }
     dmIf.hInteract.DirtyAllVariables();
 
-    auto doc = getDocument("interact");
-    if (doc)
-    {
-        auto win = doc->GetElementById("window");
-        if (win)
-        {
-            win->SetProperty("left", std::to_string((int)pos.x) + "px");
-            win->SetProperty("top", std::to_string((int)pos.y) + "px");
-        }
-    }
     showDocument("interact");
+    auto doc = getDocument("interact");
+    auto win = doc ? doc->GetElementById("window") : nullptr;
+    if (win)
+    {
+        // The size depends on the entries. Keep all of them on the screen
+        rmlContext->Update();
+        const auto screen = rmlContext->GetDimensions();
+        const int left = std::max(
+            0, std::min((int)pos.x, screen.x - (int)win->GetOffsetWidth()));
+        const int top = std::max(
+            0, std::min((int)pos.y, screen.y - (int)win->GetOffsetHeight()));
+        win->SetProperty("left", std::to_string(left) + "px");
+        win->SetProperty("top", std::to_string(top) + "px");
+    }
 }
 
 void UserInterface::interactHide()

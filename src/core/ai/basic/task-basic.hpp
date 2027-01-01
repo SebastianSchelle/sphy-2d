@@ -3,9 +3,12 @@
 
 #include <cmath>
 #include <comp-phy.hpp>
+#include <lib-item.hpp>
+#include <memory>
 #include <std-inc.hpp>
-#include <world-def.hpp>
+#include <target-tracker.hpp>
 #include <task.hpp>
+#include <world-def.hpp>
 
 namespace ai
 {
@@ -51,6 +54,7 @@ struct UniversePatrol
 {
     TASK_HEADER("universe-patrol", 600);
     TaskFunResult function(TaskFunArgs* args);
+    TaskProgress getProgress(TaskFunArgs* args) const;
     void makeRandomPos(TaskFunArgs* args);
 
     struct Config
@@ -60,6 +64,7 @@ struct UniversePatrol
     };
     struct State
     {
+        uint32_t numTargets = 0;
         def::SectorCoords randomPos = {0, 0};
         bool initialized = false;
     };
@@ -71,6 +76,7 @@ struct SectorPatrol
 {
     TASK_HEADER("sector-patrol", 600);
     TaskFunResult function(TaskFunArgs* args);
+    TaskProgress getProgress(TaskFunArgs* args) const;
     void makeRandomPos(TaskFunArgs* args);
 
     struct Config
@@ -80,6 +86,7 @@ struct SectorPatrol
     };
     struct State
     {
+        uint32_t numTargets = 0;
         vec2 randomPos = {0.0f, 0.0f};
         bool initialized = false;
     };
@@ -91,6 +98,7 @@ struct Patrol
 {
     TASK_HEADER("patrol", 600);
     TaskFunResult function(TaskFunArgs* args);
+    TaskProgress getProgress(TaskFunArgs* args) const;
 
     struct Config
     {
@@ -109,12 +117,74 @@ struct Goto
 {
     TASK_HEADER("goto", 60);
     TaskFunResult function(TaskFunArgs* args);
+    TaskProgress getProgress(TaskFunArgs* args) const;
 
     struct Config
     {
         Waypoint target;
     };
     Config config;
+};
+
+/**
+ * Flies to an item of the item pool and puts it into the storage. Aborted if
+ * the item does not exist anymore or if not a single piece of it fits.
+ */
+struct CollectItem
+{
+    TASK_HEADER("collect-item", 60);
+    TaskFunResult function(TaskFunArgs* args);
+    TaskProgress getProgress(TaskFunArgs* args) const;
+
+    struct Config
+    {
+        uint32_t sectorId;  // of the item
+        GenericHandle32 item = GenericHandle32::Invalid();
+        def::SectorCoords pos;  // last known position
+    };
+    /** Current data of an item */
+    struct ItemInfo
+    {
+        bool exists = true;
+        vec2 pos;
+        gobj::ItemHandle type = gobj::ItemHandle::Invalid();
+    };
+    struct State
+    {
+        // Answer to the last request, only for items in other sectors
+        std::shared_ptr<ItemInfo> remote;
+    };
+    Config config;
+    State state;
+
+  private:
+    static ItemInfo readItem(world::Sector* sector, GenericHandle32 handle);
+    /** Items in other sectors can only be read between the updates */
+    std::optional<ItemInfo> requestRemoteItem(TaskFunArgs* args);
+};
+
+/**
+ * Keeps the distance to another entity until it does not exist anymore. The
+ * flying is done by sysMoveCtrl (MoveMode::Follow).
+ */
+struct Follow
+{
+    TASK_HEADER("follow", 60);
+    TaskFunResult function(TaskFunArgs* args);
+
+    struct Config
+    {
+        ecs::EntityId target;
+        float margin = 20.0f;  // between the colliders [m]
+    };
+    struct State
+    {
+        // Between the centers, calculated once
+        std::optional<float> dist;
+        TargetTracker tracker;
+    };
+    Config config;
+    State state;
 };
 
 struct DebugLog

@@ -17,6 +17,7 @@ struct Hull
     string name;
     string description;
     float hullpoints;
+    float shieldpoints = 0.0f;  // 0: no shield
     /** Collider AABB width (x) and length (y); not authored in YAML. */
     vec2 size;
     float mass;

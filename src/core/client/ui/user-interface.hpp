@@ -150,7 +150,12 @@ class UserInterface
     }
     void setUiEnvironment(InputEvent::Environment environment)
     {
-        uiEnvironment = environment;
+        if (environment != uiEnvironment)
+        {
+            // It does not get the release events anymore
+            userInput.releaseAll(uiEnvironment);
+            uiEnvironment = environment;
+        }
     }
     void addPageEvents(const string& id, PageEventListener& listener);
 

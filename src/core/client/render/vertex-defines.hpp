@@ -135,6 +135,34 @@ struct BeamVertex
     static bgfx::VertexLayout ms_decl;
 };
 
+/** Lengths are in pixels at display scale 1, see shader/selection */
+struct SelectionVertex
+{
+    float x, y;  // world
+    uint32_t rgba;
+    float localX, localY;  // relative to the center of the frame
+    float halfWidth, halfHeight;
+    float hull, shield;  // 0..1, shield is negative if there is none
+    float selected;      // 1, 0: only hovered
+    float iconLayer;
+    float iconU, iconV, iconUSize, iconVSize;
+    float iconWidth, iconHeight;
+
+    static void init()
+    {
+        ms_decl.begin()
+            .add(bgfx::Attrib::Position, 2, bgfx::AttribType::Float)
+            .add(bgfx::Attrib::Color0, 4, bgfx::AttribType::Uint8, true)
+            .add(bgfx::Attrib::TexCoord0, 4, bgfx::AttribType::Float)
+            .add(bgfx::Attrib::TexCoord1, 4, bgfx::AttribType::Float)
+            .add(bgfx::Attrib::TexCoord2, 4, bgfx::AttribType::Float)
+            .add(bgfx::Attrib::TexCoord3, 2, bgfx::AttribType::Float)
+            .end();
+    };
+
+    static bgfx::VertexLayout ms_decl;
+};
+
 }  // namespace gfx
 
 #endif  // VERTEX_DEFINES_HPP

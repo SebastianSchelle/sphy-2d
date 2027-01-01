@@ -1,9 +1,11 @@
 #include "task-turret.hpp"
+#include <comp-ai.hpp>
 #include <comp-struct.hpp>
 #include <comp-turret.hpp>
 #include <mod-manager.hpp>
 #include <sector.hpp>
 #include <sys-turret.hpp>
+#include <target-tracker.hpp>
 
 namespace ai
 {
@@ -20,6 +22,8 @@ TaskFunResult Turret::function(TaskFunArgs* args)
             return funPlayer(args);
         case Mode::Mine:
             return funMine(args);
+        case Mode::Attack:
+            return funAttack(args);
         default:
             return TaskFunResult::Failed;
     }
@@ -169,6 +173,63 @@ TaskFunResult Turret::funMine(TaskFunArgs* args)
     }
 }
 
+TaskFunResult Turret::funAttack(TaskFunArgs* args)
+{
+    constexpr uint32_t kInterval = 6;
+    auto* reg = args->sector->getRegistry()->getRegistry();
+    auto* mapping = args->ptrHandle->registryMapping;
+    auto* turret = reg->try_get<ecs::Turret>(args->entity);
+    const auto* module = reg->try_get<ecs::Module>(args->entity);
+    const auto* transform = reg->try_get<ecs::Transform>(args->entity);
+    SCHED_NEXT(kInterval);
+    if (!turret || !module || !transform)
+    {
+        return TaskFunResult::EcsCompMissing;
+    }
+    const auto& order = std::get<ConfigAttack>(config.configData);
+    const auto* item = args->ptrHandle->modManager->getModuleLib().getItem(
+        gobj::ModuleHandle(module->moduleHandle));
+    const auto* data =
+        item ? std::get_if<gobj::mdata::Turret>(&item->data) : nullptr;
+
+    // The player may have taken over the ship
+    const auto* parent = mapping->getEntity(module->parent);
+    const auto* parentAi = parent && parent->sectorId == args->sector->getId()
+                               ? reg->try_get<ecs::Ai>(parent->entity)
+                               : nullptr;
+    if (!data || !parentAi || !parentAi->active
+        || args->ptrHandle->frameCnt > order.endFrame)
+    {
+        turret->setAimMode(ecs::Turret::AimMode::None);
+        turret->fireMode = ecs::Turret::FireMode::None;
+        turret->isFiring = false;
+        return TaskFunResult::Done;
+    }
+
+    const auto* target = mapping->getEntity(order.target);
+    const bool isLocal = target && target->sectorId == args->sector->getId();
+    const auto* targetTr =
+        isLocal ? reg->try_get<ecs::Transform>(target->entity) : nullptr;
+    if (!targetTr)
+    {
+        turret->setAimMode(ecs::Turret::AimMode::None);
+        turret->fireMode = ecs::Turret::FireMode::None;
+        turret->isFiring = false;
+        return TaskFunResult::Continue;
+    }
+    // Already aims before the target is in range
+    turret->aimMode = ecs::Turret::AimMode::Entity;
+    turret->aimData = ecs::Turret::EntityData{order.target};
+    const float dist = glm::distance(targetTr->pos, transform->pos)
+                       - TargetTracker::readSize(
+                           args->sector, target->entity, args->ptrHandle);
+    const bool inRange = dist <= data->range;
+    turret->fireMode = inRange ? ecs::Turret::FireMode::AutoAngle
+                               : ecs::Turret::FireMode::None;
+    turret->isFiring = turret->isFiring && inRange;
+    return TaskFunResult::Continue;
+}
+
 TaskFunResult Turret::funPlayer(TaskFunArgs* args)
 {
     auto* reg = args->sector->getRegistry()->getRegistry();
@@ -178,7 +239,11 @@ TaskFunResult Turret::funPlayer(TaskFunArgs* args)
         LG_E("No turret component");
         return TaskFunResult::Failed;
     }
-    turret->setAimMode(ecs::Turret::AimMode::Player);
+    // Would reset the position of the pointer
+    if (turret->aimMode != ecs::Turret::AimMode::Player)
+    {
+        turret->setAimMode(ecs::Turret::AimMode::Player);
+    }
     SCHED_NEXT(DEFAULT_INTERVAL * 10);
     return TaskFunResult::Done;
 }

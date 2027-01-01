@@ -80,7 +80,6 @@ struct DmLoadGame
 struct DmScenario
 {
     widget::Button button;
-    string description;
     string path;
 
     static void RegisterType(Rml::DataModelConstructor& constructor)
@@ -89,7 +88,6 @@ struct DmScenario
         if (auto handle = constructor.RegisterStruct<DmScenario>())
         {
             handle.RegisterMember("button", &DmScenario::button);
-            handle.RegisterMember("description", &DmScenario::description);
         }
     }
 };

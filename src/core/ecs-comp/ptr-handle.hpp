@@ -92,7 +92,9 @@ struct PtrHandle
     float minFaceTargetDist;
     float miningRate;
     float itemLifetime;
+    float wreckLifetime = 0.0f;  // [s]
     float volumeMultiplier;
+    long taskTimeout = 0;  // tasks without progress are removed [us], 0: never
     long simTime = 0;  // server time of the current tick [us]
     sphys::EventDispatcher* events = nullptr;
     ai::TaskSystem* taskSystem;

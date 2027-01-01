@@ -2,8 +2,8 @@
 #define MODEL_HPP
 
 #include "comp-ident.hpp"
-#include "mixer.hpp"
 #include "glm/common.hpp"
+#include "mixer.hpp"
 #include "ptr-handle.hpp"
 #include "render-engine.hpp"
 #include "sector.hpp"
@@ -16,13 +16,17 @@
 #include <client-pool-obj.hpp>
 #include <client-registry.hpp>
 #include <control-def.hpp>
+#include <crosshair.hpp>
 #include <debug-overlay.hpp>
 #include <event-queue.hpp>
 #include <exchange-sequence.hpp>
+#include <impact-fx.hpp>
+#include <map>
+#include <muzzle-fire.hpp>
 #include <net-shared.hpp>
 #include <obj-pool-client.hpp>
-#include <map>
 #include <optional>
+#include <random>
 #include <std-inc.hpp>
 #include <thruster-fire.hpp>
 #include <tuple>
@@ -193,8 +197,23 @@ class Model
     void selectEntitiesInsideRect(const def::SectorCoords& start,
                                   const def::SectorCoords& end);
     void clearSelectedEntities();
+    /** Sets the hovered entity, call it in each frame for the pointer */
+    void updateHover(gfx::RenderEngine& renderer,
+                     const def::SectorCoords& sectorCoords);
+    void clearHoveredEntity()
+    {
+        hoveredEntity = ecs::EntityId::Invalid();
+    }
     void clearClickedEntity();
     void selectedEntitiesMoveCmd(def::SectorCoords& sectorCoords, bool queue);
+    /** All selected ships fly to the item and collect it */
+    void selectedEntitiesCollectCmd(uint32_t sectorId,
+                                    const GenericHandle32& item,
+                                    bool queue);
+    /** @param command  SEL_CMD_FOLLOW or SEL_CMD_ATTACK */
+    void selectedEntitiesTargetCmd(uint16_t command,
+                                   const ecs::EntityId& target,
+                                   bool queue);
     void gotoModdingTools();
     void gotoAtlasDebug();
     void setClientViewRect(const def::ClientViewRect& cvr)
@@ -219,6 +238,21 @@ class Model
     ecs::EntityId getClickedEntity() const
     {
         return clickedEntity;
+    }
+    /**
+     * Right stick of the controller, y goes down. nullopt: the mouse is used,
+     * so there is no crosshair.
+     */
+    void setAimStick(const std::optional<vec2>& stick)
+    {
+        aimStick = stick;
+    }
+    /** Instead of updateHover(), returns false if there is no crosshair */
+    bool hoverCrosshairTarget();
+    /** Selectable entity below the pointer, may be invalid */
+    ecs::EntityId getHoveredEntity() const
+    {
+        return hoveredEntity;
     }
     const def::WorldShape& getWorldShape() const
     {
@@ -333,6 +367,23 @@ class Model
                        const def::SectorCoords& sectorCoords,
                        ClientTransform& clitr);
 
+    struct ShipLook
+    {
+        float damage;  // 0..1, wrecks: 1 (burning)..2 (cold)
+        uint32_t id;   // for a different look of each object
+    };
+
+    /** Selectable entity at a position, may be invalid */
+    ecs::EntityId findEntityAt(gfx::RenderEngine& renderer,
+                               const def::SectorCoords& sectorCoords);
+    /** Requests the active, hovered and selected entities from the server */
+    void syncShownEntities();
+
+    /** Frames with information for selected and hovered ships */
+    void drawSelection(gfx::RenderEngine& renderer);
+    void drawSelectionFrame(gfx::RenderEngine& renderer,
+                            ecs::EntityId entityId,
+                            bool selected);
     // Map drawing
     void drawMapIcons(gfx::RenderEngine& renderer,
                       const vector<RealtimeDrawBounds>& drawBounds);
@@ -352,7 +403,58 @@ class Model
                            const vector<RealtimeDrawBounds>& drawBounds);
     void drawRealtimeProjectiles(gfx::RenderEngine& renderer,
                                  const vector<RealtimeDrawBounds>& drawBounds);
-    /** Creates, moves and draws the fire of the thrusters */
+    void applyHullState(const event::HullState& state);
+    /**
+     * Impact with the properties of the target. Size and color have to be set.
+     * @param pos  global
+     * @param dir  unit vector, of the shot
+     */
+    gfx::ImpactFx::Hit
+    createImpact(ecs::EntityId target, const glm::dvec2& pos, const vec2& dir);
+    /** @param now  at the render time */
+    vec2 calcVelocity(const TransformHist& trHist, const ClientTransform& now);
+    void drawBeamImpact(const gobj::Beam& beam,
+                        uint32_t sectorId,
+                        const GenericHandle32& handle,
+                        const vec2& start,
+                        const vec2& end,
+                        float zoom);
+    void setHoveredEntity(ecs::EntityId entityId);
+    /** Ships, but not of the faction of all selected ones */
+    bool canBeAttacked(game_entity target);
+    /** Moves the crosshair and aims the turrets of the own ship at it */
+    void updateCrosshair(float dt);
+    /** Average of the turrets, 0: no projectiles */
+    float getProjectileSpeed(game_entity ship);
+    void makeWreck(const event::ShipWrecked& ev);
+    /** Several explosions on the surface of a destroyed ship, see blasts */
+    struct ShipExplosion
+    {
+        struct Blast
+        {
+            long time;  // server time
+            vec2 pos;   // relative to the ship
+            float size;
+        };
+        ecs::EntityId entity;
+        std::vector<Blast> blasts;  // not started yet
+        // Last known state of the ship, global
+        glm::dvec2 pos = glm::dvec2(0.0);
+        float rot = 0.0f;
+        vec2 vel = vec2(0.0f, 0.0f);
+    };
+    /** @param time  of the first explosion, server time */
+    void startShipExplosion(ecs::EntityId entityId, long time);
+    /** Returns false if the position of the ship is not known */
+    bool updateShipExplosion(ShipExplosion& ship);
+    void updateShipExplosions();
+    /**
+     * One explosion with a random sound
+     * @param pos   global
+     * @param size  radius [m], also for the volume
+     */
+    void explode(const glm::dvec2& pos, const vec2& vel, float size);
+    /** Creates, moves and draws the fire of the thrusters and turrets */
     void drawRealtimeThrusterFire(gfx::RenderEngine& renderer,
                                   const vector<RealtimeDrawBounds>& drawBounds);
     struct ActiveThruster
@@ -402,12 +504,15 @@ class Model
                       gobj::TexturesHandle texHandle,
                       float rot,
                       const int8_t parentZ,
-                      const glm::vec2& worldPos);
+                      const glm::vec2& worldPos,
+                      const ShipLook* shipLook = nullptr);
     void drawModuleTextures(gfx::RenderEngine& renderer,
                             const ecs::Transform& parentTransform,
                             const int8_t parentZ,
                             ecs::Hull& hull,
-                            const glm::vec2& worldPos);
+                            const glm::vec2& worldPos,
+                            float damage,
+                            float cold);
     void drawStationTextures(gfx::RenderEngine& renderer,
                              const ecs::Transform& parentTransform,
                              ecs::Station& station,
@@ -436,6 +541,8 @@ class Model
     std::vector<ecs::EntityId>
         selectedEntities;  // todo: sorted with proper binary search enabled??
     ecs::EntityId clickedEntity;
+    ecs::EntityId hoveredEntity = ecs::EntityId::Invalid();
+    size_t syncIdx = 0;  // next selected entity which is requested
 
     dbgdraw::Overlays overlays = dbgdraw::NoOverlays;
     DebugOverlay debugOverlay;
@@ -450,6 +557,17 @@ class Model
         float minEnergy = 1e5f;  // silent
         float maxEnergy = 3e8f;  // full volume
     } collisionSound;
+    struct
+    {
+        string name;  // without the number
+        float volume = 1.0f;
+        float fullSize = 40.0f;  // radius with full volume [m]
+    } explosionSound;
+    std::vector<ShipExplosion> shipExplosions;
+    ui::Crosshair crosshair;
+    std::optional<vec2> aimStick;
+    bool aimAtAsteroids = true;
+    std::minstd_rand rng{std::random_device{}()};
     // Constant sound of audible beams, key: sector and beam handle
     struct BeamSound
     {
@@ -471,6 +589,13 @@ class Model
 
     gfx::ParticleSystem particles;
     gfx::ThrusterFire thrusterFire;
+    gfx::MuzzleFire muzzleFire;  // of turrets
+    gfx::ImpactFx impactFx;
+    gfx::EffectParticles effects;  // of both
+    float effectsDt = 0.0f;        // time step of this frame [s]
+    // Objects which are hit by beams: sector and handle of the beam
+    std::map<std::tuple<uint32_t, uint32_t, uint16_t>, ecs::EntityId>
+        beamTargets;
     long lastParticleTime = 0;  // server time [us]
 
     gfx::CameraFollow cameraFollow;
@@ -483,6 +608,7 @@ class Model
     long lastPoolCleanup = 0;
 
     def::ThirdPersonControl thirdPersonControl;
+    bool wasThirdPerson = false;  // at the last update of the server
     uint16_t intFastCliServ;
     long realtimeDelay;
     float realtimeZoomThr;

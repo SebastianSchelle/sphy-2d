@@ -86,8 +86,20 @@ enum class PanDirection
     Stop = 0,
 };
 
+/**
+ * Shader of a texture. All draw calls of a shader are drawn together, in the
+ * order of the manifest. So the z-index is only compared within a layer.
+ */
+enum class TexRectLayer : uint8_t
+{
+    Below,  // everything up to ships
+    Ship,   // with damage
+    Above,  // stations, projectiles, items, ...
+};
+
 struct ZSortEntry
 {
+    TexRectLayer layer;
     uint32_t vecIdx;
     int8_t zIndex;
     uint16_t texArrayIdx;
@@ -98,6 +110,18 @@ struct TexRectDataWrapper
     bgfx::TextureHandle arrayHandle;
     TexRectData texRectData;
     bgfx::ViewId viewId;
+    TexRectLayer layer;
+};
+
+struct SelectionFrame
+{
+    vec2 pos;   // center [m]
+    vec2 size;  // of the ship [m], the frame is a bit larger
+    uint32_t colorABGR;
+    bool selected;  // else only hovered
+    float hull;     // 0..1
+    float shield;   // 0..1, negative: the ship has no shield
+    TextureHandle icon = TextureHandle::Invalid();
 };
 
 class RenderEngine
@@ -269,6 +293,21 @@ class RenderEngine
                       bgfx::ViewId viewId = 0,
                       const glm::vec2& uvOffset = glm::vec2(0.0f),
                       const glm::vec2& uvScale = glm::vec2(1.0f));
+    /**
+     * Texture of a ship or module, with scratches, holes and fire.
+     *
+     * @param damage  0..1, up to 2 for wrecks: 1 is burning, 2 is cold
+     * @param seed    0..1, for different damage of each texture
+     */
+    void queueShipTexRect(const glm::vec2& pos,
+                          const glm::vec2& size,
+                          TextureHandle textureHandle,
+                          float rotationRad,
+                          int8_t zIndex,
+                          const glm::vec2& uvOffset,
+                          const glm::vec2& uvScale,
+                          float damage,
+                          float seed);
     void flushQueuedTexRects();
 
     void queueSpine(const SpineDrawCommand& cmd,
@@ -310,6 +349,12 @@ class RenderEngine
                   uint32_t seed);
     /** Light, drawn below ships and asteroids */
     void drawParticles(const std::vector<ParticleInstance>& particles);
+    /** Of turrets and impacts, drawn above ships and asteroids */
+    void drawEffects(const std::vector<ParticleInstance>& particles);
+    /** Frame around a ship with its class and state, above all objects */
+    void drawSelectionFrame(const SelectionFrame& frame);
+    /** @param lock  0..1, 1: snapped to a target */
+    void drawCrosshair(const vec2& pos, float lock, uint32_t colorABGR);
     /** Dust clouds of the world, below or above all objects */
     void drawSpaceDust(bool front);
     void drawFullScreenTriangles(bgfx::ViewId viewId,
@@ -353,6 +398,20 @@ class RenderEngine
                           uint64_t state,
                           int numIdx,
                           int numVert);
+    void submitParticles(const std::vector<ParticleInstance>& particles,
+                         ShaderHandle shader,
+                         uint64_t state);
+    void queueTexRect(const glm::vec2& pos,
+                      const glm::vec2& size,
+                      TextureHandle textureHandle,
+                      float rotationRad,
+                      int8_t zIndex,
+                      uint32_t colorABGR,
+                      bgfx::ViewId viewId,
+                      const glm::vec2& uvOffset,
+                      const glm::vec2& uvScale,
+                      TexRectLayer layer,
+                      const glm::vec2& damageSeed);
     void allocateForTexRects();
     void submitTexRects();
     void flushQueuedTexRect();
@@ -396,8 +455,13 @@ class RenderEngine
     ShaderHandle shaderHandleRml = ShaderHandle::Invalid();
     ShaderHandle shaderHandleShapes = ShaderHandle::Invalid();
     ShaderHandle shaderHandleTexRect = ShaderHandle::Invalid();
+    ShaderHandle shaderHandleShip = ShaderHandle::Invalid();
+    ShaderHandle shaderHandleTexRectTop = ShaderHandle::Invalid();
     ShaderHandle shaderHandleBeam = ShaderHandle::Invalid();
     ShaderHandle shaderHandleParticle = ShaderHandle::Invalid();
+    ShaderHandle shaderHandleMuzzle = ShaderHandle::Invalid();
+    ShaderHandle shaderHandleSelection = ShaderHandle::Invalid();
+    ShaderHandle shaderHandleCrosshair = ShaderHandle::Invalid();
     ShaderHandle shaderHandleDustBack = ShaderHandle::Invalid();
     ShaderHandle shaderHandleDustFront = ShaderHandle::Invalid();
     TextureHandle textureHandleFallback = TextureHandle::Invalid();
@@ -440,6 +504,7 @@ class RenderEngine
 
     bgfx::TextureHandle currTex = BGFX_INVALID_HANDLE;
     bgfx::ViewId currViewId = kWorldView;
+    TexRectLayer currLayer = TexRectLayer::Below;
     ShaderHandle currShader = ShaderHandle::Invalid();
     uint64_t currState = 0;
 

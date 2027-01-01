@@ -47,6 +47,8 @@ struct Storage
     void updateStatsFromEntity(entt::entity entity,
                                entt::registry* reg,
                                ecs::PtrHandle* ptrHandle);
+    /** Maximum quantity of the item which can be added */
+    uint32_t calcFittingQuantity(const gobj::Item& item) const;
     uint32_t tryAddItem(const gobj::ItemHandle& itemHandle,
                         const gobj::Item& item,
                         uint32_t quantity);

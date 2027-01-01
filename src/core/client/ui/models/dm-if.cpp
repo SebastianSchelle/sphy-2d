@@ -56,7 +56,6 @@ void DmIf::postInit()
                      {.button = {.id = "scenario",
                                  .args = std::to_string(scenarios.size()),
                                  .label = scenario.name},
-                      .description = scenario.description,
                       .path = scenario.path});
              }
              hMenu.DirtyAllVariables();

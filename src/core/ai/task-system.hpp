@@ -4,7 +4,9 @@
 #include <free-vector.hpp>
 #include <ptr-handle.hpp>
 #include <std-inc.hpp>
+#include <task-attack.hpp>
 #include <task-basic.hpp>
+#include <task-hunt.hpp>
 #include <task-turret.hpp>
 #include <task.hpp>
 
@@ -13,8 +15,17 @@ namespace ai
 
 namespace taskdata
 {
-using TaskData = std::
-    variant<Idle, UniversePatrol, SectorPatrol, Patrol, Goto, DebugLog, Turret>;
+using TaskData = std::variant<Idle,
+                              UniversePatrol,
+                              SectorPatrol,
+                              Patrol,
+                              Goto,
+                              CollectItem,
+                              Follow,
+                              Attack,
+                              Hunt,
+                              DebugLog,
+                              Turret>;
 }  // namespace taskdata
 
 class TaskStack
@@ -28,10 +39,19 @@ class TaskStack
     void addTaskLast(const taskdata::TaskData& task);
     void addTaskReplaceAll(const taskdata::TaskData& task);
     void setDefaultTask(const taskdata::TaskData& defaultTask);
+    /** nullptr if there is only the default task, which is not started yet */
+    taskdata::TaskData* getCurrentTask()
+    {
+        return tasks.empty() ? nullptr : &tasks.back();
+    }
 
   private:
     taskdata::TaskData defaultTask;
     vector<taskdata::TaskData> tasks;
+    TaskWatchdog watchdog;  // of the current task
+
+    bool isTimedOut(TaskFunArgs* args);
+    void popTask();
 };
 using TaskStackHandle = typename con::FreeVec<TaskStack>::Handle;
 

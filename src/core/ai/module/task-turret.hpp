@@ -29,6 +29,7 @@ struct Turret
         None,
         Player,
         Mine,
+        Attack,  // ordered by the ship, see task-attack.hpp
         NumModes,
     };
 
@@ -56,6 +57,7 @@ struct Turret
     TaskFunResult funNone(TaskFunArgs* args);
     TaskFunResult funPlayer(TaskFunArgs* args);
     TaskFunResult funMine(TaskFunArgs* args);
+    TaskFunResult funAttack(TaskFunArgs* args);
 
     struct ConfigNone
     {
@@ -66,7 +68,13 @@ struct Turret
     struct ConfigMine
     {
     };
-    using ConfigData = std::variant<ConfigNone, ConfigPlayer, ConfigMine>;
+    struct ConfigAttack
+    {
+        ecs::EntityId target;
+        uint32_t endFrame;  // the ship has to renew the order before
+    };
+    using ConfigData =
+        std::variant<ConfigNone, ConfigPlayer, ConfigMine, ConfigAttack>;
     struct Config
     {
         Mode mode = Mode::None;

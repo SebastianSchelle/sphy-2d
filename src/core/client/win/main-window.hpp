@@ -2,14 +2,15 @@
 #define MAIN_WINDOW_HPP
 
 #include "atlas-debug-view.hpp"
+#include "gamepad.hpp"
 #include "localisation.hpp"
 #include "process.hpp"
 #include "ptr-handle.hpp"
 #include "save-manager.hpp"
 #include "spine-integration.hpp"
-#include <audio-engine.hpp>
 #include "std-inc.hpp"
 #include <GLFW/glfw3.h>
+#include <audio-engine.hpp>
 #include <bgfx/bgfx.h>
 #include <boost/process/v1/child.hpp>
 #include <bx/math.h>
@@ -160,11 +161,14 @@ class MainWindow
 
     static Rml::Input::KeyIdentifier glfwToRmlKey(int key);
     void renderMenu();
-    void renderUniverse();
+    void renderUniverse(bool mouseOverUi);
     void renderModdingTools(bool mouseOverUi);
     void renderAtlasDebug(bool mouseOverUi);
     void processMouseMap(float zoom);
     void processMouseThirdPerson(float zoom);
+    /** Reads the settings of the controller, before the actions are added */
+    void setupGamepad();
+    void updateControllerUsed();
     void setupThirdPersonCtrl();
     void setupMapCtrl();
     void setupGeneralCtrl();
@@ -177,6 +181,11 @@ class MainWindow
     WindowInfo readWindowInfo() const;
     WindowInfo wInfo;
     MouseState mouseState;
+    Gamepad gamepad;
+    // The controller was used after the mouse, shows the crosshair
+    bool controllerUsed = false;
+    vec2 lastUsedMousePos = vec2(0.0f, 0.0f);
+    vec2 aimStick = vec2(0.0f, 0.0f);  // y: down
     // Object under the pointer when the right button was pressed (map mode)
     std::optional<sphyc::InteractTarget> interactTarget;
     gfx::RenderEngine renderEngine;
@@ -190,6 +199,7 @@ class MainWindow
     modding::ModdingTools moddingTools;
     AtlasDebugView atlasDebug;
     sphyc::Model model;
+    def::DriveStick driveStick{model.getThirdPersonControl()};
     ui::Localisation locale;
     sphyc::SaveManager saveManager;
     gfx::SpineIntegration spineIntegration;

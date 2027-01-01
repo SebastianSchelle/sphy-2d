@@ -135,6 +135,16 @@ struct Collector
     BeamHandle beam;
     static Collector fromYaml(const YAML::Node& node, con::ItemLib<gobj::Beam>& beamLib);
 };
+/** Fire and smoke at the barrel exit for each shot, "muzzle" in YAML */
+struct MuzzleFire
+{
+    uint32_t fireColor = 0xff3c96ff;   // ABGR, alpha is the brightness
+    float fireWidth = 1.0f;            // [m]
+    float fireLength = 5.0f;           // [m], 0: no fire
+    uint32_t smokeColor = 0x80a0a0a0;  // ABGR, alpha is the opacity
+    float smokeSize = 2.5f;            // of the cloud [m], 0: no smoke
+    static MuzzleFire fromYaml(const YAML::Node& node);
+};
 struct Turret
 {
     struct ProjectileData
@@ -186,6 +196,7 @@ struct Turret
     SfxRef sfxFire;
     SfxRef sfxOn;
     SfxRef sfxOff;
+    MuzzleFire muzzle;  // not used by beams
     static Turret fromYaml(
         const YAML::Node& node,
         con::ItemLib<gobj::Projectile>& projectileLib,

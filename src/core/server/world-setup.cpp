@@ -160,6 +160,10 @@ ShipSetup::Task readTask(const YAML::Node& node)
     {
         return ShipSetup::Task::Goto;
     }
+    if (task == "hunt")
+    {
+        return ShipSetup::Task::Hunt;
+    }
     fail(node, "unknown task " + task);
 }
 
@@ -203,6 +207,8 @@ ShipSetup readShip(const YAML::Node& node)
                "task",
                "waypoints",
                "turrets",
+               "hull",
+               "shield",
                "cargo"},
               true);
     ShipSetup ship;
@@ -245,14 +251,28 @@ ShipSetup readShip(const YAML::Node& node)
     {
         fail(node, "task patrol or goto and waypoints need each other");
     }
+    read(node, "hull", ship.hull);
+    read(node, "shield", ship.shield);
+    if (ship.hull <= 0.0f || ship.hull > 1.0f || ship.shield < 0.0f
+        || ship.shield > 1.0f)
+    {
+        fail(node, "hull has to be > 0 and <= 1, shield 0..1");
+    }
     if (const YAML::Node turrets = node["turrets"])
     {
         const string mode = turrets.as<string>();
-        if (mode != "active" && mode != "off")
+        if (mode == "player")
         {
-            fail(turrets, "turrets can be active or off");
+            ship.turrets = ShipSetup::Turrets::Player;
         }
-        ship.turretsActive = mode == "active";
+        else if (mode == "off")
+        {
+            ship.turrets = ShipSetup::Turrets::Off;
+        }
+        else if (mode != "active")
+        {
+            fail(turrets, "turrets can be active, player or off");
+        }
     }
     if (const YAML::Node cargo = node["cargo"])
     {

@@ -6,6 +6,8 @@ target_sources(sphy_client_ui INTERFACE
     user-interface.cpp
     ui-tab-panel.cpp
     user-input.cpp
+    gamepad.cpp
+    crosshair.cpp
     localisation.cpp
 )
 

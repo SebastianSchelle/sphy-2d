@@ -104,6 +104,64 @@ inline vec2 calcLegVel(const Leg& leg, const vec2& vel, const vec2& maxAcc)
 }
 
 /**
+ * How much a thrust still accelerates, 0..1. Ships get close to their highest
+ * speed only slowly, because of the drag. There it fades out.
+ */
+inline float calcThrustEffect(const vec2& thrust,
+                              const vec2& vel,
+                              float mass,
+                              float maxSpd,
+                              float linDrag)
+{
+    constexpr float fadeStart = 0.85f;  // part of the highest speed
+    constexpr float fadeEnd = 0.97f;
+    const float size = glm::length(thrust);
+    if (size < 1e-3f)
+    {
+        return 1.0f;
+    }
+    if (linDrag > 0.0f)
+    {
+        maxSpd = std::min(maxSpd, size / (mass * linDrag));
+    }
+    const float part = glm::dot(vel, thrust) / size / std::max(maxSpd, 1e-3f);
+    return std::clamp((fadeEnd - part) / (fadeEnd - fadeStart), 0.0f, 1.0f);
+}
+
+/** Everything which is needed to follow a moving object */
+struct FollowLeg
+{
+    vec2 toTarget;  // its center
+    vec2 targetVel;
+    float dist;  // to keep between the centers
+    float maxSpd;
+    float blocked = 0.0f;  // stop earlier, something is in the way
+};
+
+/** Desired velocity: the one of the target, plus the correction of the gap */
+inline vec2 calcFollowVel(const FollowLeg& leg, const vec2& maxAcc)
+{
+    constexpr float deadband = 2.0f;       // [m]
+    constexpr float maxBackOffSpd = 5.0f;  // [m/s]
+    const float dist = glm::length(leg.toTarget);
+    const vec2 dir = dist > 1e-3f ? leg.toTarget / dist : vec2(0.0f, 1.0f);
+    const float acc = accAlong(dir, maxAcc);
+    const float gap = dist - leg.dist;
+    float spd = 0.0f;
+    if (gap > 0.0f)
+    {
+        spd = calcHaltSpeed(gap - deadband - leg.blocked, acc);
+    }
+    else
+    {
+        spd = -std::min(calcHaltSpeed(-gap - deadband, acc), maxBackOffSpd);
+    }
+    const vec2 want = leg.targetVel + spd * dir;
+    const float wantSpd = glm::length(want);
+    return wantSpd > leg.maxSpd ? want * (leg.maxSpd / wantSpd) : want;
+}
+
+/**
  * Ships shall fly forwards: speed in another direction than the front (+y) is
  * only built up slowly, until the ship has turned. Existing speed in the
  * wanted direction is kept.

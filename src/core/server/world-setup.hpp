@@ -54,6 +54,7 @@ struct ShipSetup
         UniversePatrol,
         Patrol,  // loops through the waypoints
         Goto,    // flies to the waypoints once, one task each
+        Hunt,    // attacks the ships of all other factions in the sector
     };
 
     string recipe;  // random if empty
@@ -75,7 +76,15 @@ struct ShipSetup
         float margin = 10.0f;  // maximum distance to pos [m]
     };
     vector<Waypoint> waypoints;
-    bool turretsActive = true;
+    enum class Turrets
+    {
+        Active,  // mine asteroids on their own
+        Player,  // aim at the pointer, fired by the player
+        Off,
+    };
+    Turrets turrets = Turrets::Active;
+    float hull = 1.0f;    // at the start, 0..1 of the maximum
+    float shield = 1.0f;  // 0..1
     vector<std::pair<string, uint32_t>> cargo;  // item, quantity
 };
 
@@ -104,11 +113,13 @@ struct ItemSetup
  *     - recipe: Mining Bee
  *       player: true
  *       faction: Chads
- *       task: idle | sector-patrol | universe-patrol | patrol | goto
+ *       task: idle | sector-patrol | universe-patrol | patrol | goto | hunt
  *       waypoints: [[0, 0], {sector: [1, 0], pos: [0, 0], arrive: flyby}]
  *         arrive: halt (default) | flyby | align (with rot: degrees)
  *         margin: maximum distance to the waypoint, default 10
- *       turrets: active | off
+ *       turrets: active | player | off, always player for its own ship
+ *       hull: 0.5    # of the maximum, 0..1
+ *       shield: 0
  *       cargo: {Iron Ore: 100}
  *   asteroids:
  *     - {type: Small Asteroid 1, rot-vel: 10}

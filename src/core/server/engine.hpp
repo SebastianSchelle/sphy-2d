@@ -135,6 +135,8 @@ class Engine
     bool createWorld();
     bool loadMods();
     void update(float dt);
+    /** False if it does not exist or is a wreck */
+    bool isShipAlive(ecs::EntityId entityId);
     void postWorldSetup();
     void registerConsoleCommands();
     void sendProjectileInfo(def::ClientInfo* client);
@@ -184,6 +186,12 @@ class Engine
     void setDefaultTask(world::Sector* sector,
                         ecs::EntityId entityId,
                         const ai::taskdata::TaskData& task);
+    /** @param queue  after the current tasks, else they are replaced */
+    void addShipTask(ecs::EntityId entityId,
+                     const ai::taskdata::TaskData& task,
+                     bool queue);
+    /** All turrets aim at the pointer of the player and are fired by it */
+    void setPlayerTurrets(ecs::EntityId shipId);
     void handleThirdPersonControl(def::ClientInfo* clientInfo,
                                   net::TcpConnection* conn);
     void markPlayerSectors();

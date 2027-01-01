@@ -1,5 +1,7 @@
 #include "task-basic.hpp"
 #include <comp-phy.hpp>
+#include <comp-storage.hpp>
+#include <mod-manager.hpp>
 #include <sector.hpp>
 #include <world.hpp>
 
@@ -44,10 +46,26 @@ bool applyMoveToTarget(ecs::MoveCtrl* moveCtrl, const MoveToTarget& target)
     }
     else
     {
-        moveCtrl->moveMode = MoveCtrl::MoveMode::Brake;
-        moveCtrl->turnMode = MoveCtrl::TurnMode::Brake;
+        moveCtrl->stop();
     }
     return true;
+}
+
+/** Manhattan distance, higher is closer */
+static TaskProgress calcMoveProgress(TaskFunArgs* args,
+                                     const def::SectorCoords& target,
+                                     uint32_t step = 0)
+{
+    auto* reg = args->sector->getRegistry()->getRegistry();
+    const auto* transform = reg->try_get<ecs::Transform>(args->entity);
+    if (!transform)
+    {
+        return {.step = step};
+    }
+    const vec2 diff = (target.pos.toVec2() - args->sector->getCoords().toVec2())
+                          * args->ptrHandle->world->getWorldShape().sectorSize
+                      + target.sectorPos - transform->pos;
+    return {.step = step, .value = -(std::fabs(diff.x) + std::fabs(diff.y))};
 }
 
 static MoveToTarget toTarget(const Waypoint& waypoint)
@@ -102,8 +120,14 @@ void UniversePatrol::makeRandomPos(TaskFunArgs* args)
         * vec2(
             (rand() % (int)worldShape.sectorSize) - worldShape.sectorSize / 2,
             (rand() % (int)worldShape.sectorSize) - worldShape.sectorSize / 2);
+    ++state.numTargets;
     state.randomPos.pos.x = (rand() % (int)worldShape.numSectorX);
     state.randomPos.pos.y = (rand() % (int)worldShape.numSectorY);
+}
+
+TaskProgress UniversePatrol::getProgress(TaskFunArgs* args) const
+{
+    return calcMoveProgress(args, state.randomPos, state.numTargets);
 }
 
 TaskFunResult SectorPatrol::function(TaskFunArgs* args)
@@ -143,6 +167,23 @@ void SectorPatrol::makeRandomPos(TaskFunArgs* args)
         * vec2(
             (rand() % (int)worldShape.sectorSize) - worldShape.sectorSize / 2,
             (rand() % (int)worldShape.sectorSize) - worldShape.sectorSize / 2);
+    ++state.numTargets;
+}
+
+TaskProgress SectorPatrol::getProgress(TaskFunArgs* args) const
+{
+    return calcMoveProgress(
+        args,
+        {.pos = args->sector->getCoords(), .sectorPos = state.randomPos},
+        state.numTargets);
+}
+
+TaskProgress Patrol::getProgress(TaskFunArgs* args) const
+{
+    const size_t idx = state.currentWayPointIndex;
+    return idx < config.wayPoints.size()
+               ? calcMoveProgress(args, config.wayPoints[idx].pos, idx)
+               : TaskProgress{};
 }
 
 TaskFunResult Patrol::function(TaskFunArgs* args)
@@ -218,6 +259,149 @@ TaskFunResult Goto::function(TaskFunArgs* args)
         return TaskFunResult::Done;
     }
     SCHED_NEXT(DEFAULT_INTERVAL);
+    return TaskFunResult::Continue;
+}
+
+TaskProgress Goto::getProgress(TaskFunArgs* args) const
+{
+    return calcMoveProgress(args, config.target.pos);
+}
+
+CollectItem::ItemInfo CollectItem::readItem(world::Sector* sector,
+                                            GenericHandle32 handle)
+{
+    const auto* item =
+        sector ? sector->itemPool.getObject(opool::ItemHandle(handle))
+               : nullptr;
+    if (!item)
+    {
+        return {.exists = false};
+    }
+    return {.exists = true, .pos = item->transform.pos, .type = item->item};
+}
+
+std::optional<CollectItem::ItemInfo>
+CollectItem::requestRemoteItem(TaskFunArgs* args)
+{
+    std::optional<ItemInfo> info;
+    if (state.remote)
+    {
+        info = *state.remote;
+    }
+    // Not shared with the last request or with a copy of this task
+    state.remote = std::make_shared<ItemInfo>(
+        info.value_or(ItemInfo{.pos = config.pos.sectorPos}));
+    args->sector->addSingleThreadedTask(
+        [answer = state.remote, sectorId = config.sectorId, item = config.item](
+            ecs::PtrHandle* ptrHandle)
+        { *answer = readItem(ptrHandle->world->getSector(sectorId), item); });
+    return info;
+}
+
+TaskFunResult CollectItem::function(TaskFunArgs* args)
+{
+    // The item is put into the storage from this distance on
+    constexpr float kPickUpRange = 10.0f;
+    constexpr float kNearRange = 200.0f;
+    constexpr uint32_t kNearInterval = 10;
+
+    auto* reg = args->sector->getRegistry()->getRegistry();
+    auto* transform = reg->try_get<ecs::Transform>(args->entity);
+    auto* moveCtrl = reg->try_get<ecs::MoveCtrl>(args->entity);
+    auto* storage = reg->try_get<ecs::Storage>(args->entity);
+    SCHED_NEXT(DEFAULT_INTERVAL);
+    if (!transform || !moveCtrl || !storage)
+    {
+        return TaskFunResult::EcsCompMissing;
+    }
+
+    const auto finish = [&](TaskFunResult result)
+    {
+        moveCtrl->stop();
+        SCHED_NEXT(1);
+        return result;
+    };
+    const bool isLocal = args->sector->getId() == config.sectorId;
+    const auto info =
+        isLocal ? readItem(args->sector, config.item) : requestRemoteItem(args);
+    if (info)
+    {
+        if (!info->exists)
+        {
+            // Maybe already in the storage: picked up when touched
+            return finish(TaskFunResult::Done);
+        }
+        config.pos.sectorPos = info->pos;
+        const auto* itemData =
+            args->ptrHandle->modManager->getItemLib().getItem(info->type);
+        if (info->type.isValid()
+            && (!itemData || storage->calcFittingQuantity(*itemData) == 0))
+        {
+            return finish(TaskFunResult::Failed);
+        }
+        if (isLocal && itemData)
+        {
+            const float dist = glm::distance(info->pos, transform->pos);
+            if (dist <= kPickUpRange)
+            {
+                const opool::ItemHandle handle(config.item);
+                auto* item = args->sector->itemPool.getObject(handle);
+                item->quantity -=
+                    storage->tryAddItem(info->type, *itemData, item->quantity);
+                if (item->quantity == 0)
+                {
+                    args->sector->itemPool.destroyObject(handle);
+                }
+                return finish(TaskFunResult::Done);
+            }
+            if (dist < kNearRange)
+            {
+                SCHED_NEXT(kNearInterval);
+            }
+        }
+    }
+    applyMoveToTarget(moveCtrl,
+                      {.spPos = config.pos,
+                       .allowedPosError = 0.5f * kPickUpRange,
+                       .allowedRotError = 2.0f * M_PIf});
+    return TaskFunResult::Continue;
+}
+
+TaskProgress CollectItem::getProgress(TaskFunArgs* args) const
+{
+    return calcMoveProgress(args, config.pos);
+}
+
+TaskFunResult Follow::function(TaskFunArgs* args)
+{
+    auto* moveCtrl =
+        args->sector->getRegistry()->getRegistry()->try_get<ecs::MoveCtrl>(
+            args->entity);
+    SCHED_NEXT(DEFAULT_INTERVAL);
+    if (!moveCtrl)
+    {
+        return TaskFunResult::EcsCompMissing;
+    }
+    if (config.target == args->entityId
+        || !args->ptrHandle->registryMapping->getEntity(config.target))
+    {
+        moveCtrl->stop();
+        SCHED_NEXT(1);
+        return TaskFunResult::Done;
+    }
+    if (!state.dist)
+    {
+        const auto target = state.tracker.update(args, config.target);
+        if (!target)
+        {
+            SCHED_NEXT(1);
+            return TaskFunResult::Continue;
+        }
+        state.dist =
+            TargetTracker::readSize(args->sector, args->entity, args->ptrHandle)
+            + target->size + config.margin;
+    }
+    moveCtrl->startFollow(config.target, *state.dist);
     return TaskFunResult::Continue;
 }
 

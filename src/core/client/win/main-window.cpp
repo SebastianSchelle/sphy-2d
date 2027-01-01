@@ -201,6 +201,7 @@ bool MainWindow::initPre()
     atlasDebug.bind(&userInterface, &model, &renderEngine);
     atlasDebug.setupDataModel(userInterface);
 
+    setupGamepad();
     setupGeneralCtrl();
     setupThirdPersonCtrl();
     setupMapCtrl();
@@ -344,7 +345,11 @@ void MainWindow::winLoop()
 
         mouseState.mz = 0;
         glfwPollEvents();
+        gamepad.poll(userInterface.getUserInput(),
+                     userInterface.getUiEnvironment(),
+                     glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE);
         setupMouseState();
+        updateControllerUsed();
         handleWinResize();
 
         const bool mouseOverUi =
@@ -400,14 +405,14 @@ void MainWindow::winLoop()
                 loadingLoop();
                 break;
             case ClientGameState::MainMenu:
-                renderUniverse();
+                renderUniverse(mouseOverUi);
                 break;
             case ClientGameState::Authenticated:
                 break;
             case ClientGameState::LoadWorld:
                 break;
             case ClientGameState::GameLoop:
-                renderUniverse();
+                renderUniverse(mouseOverUi);
                 break;
             case ClientGameState::ModdingTools:
                 renderModdingTools(mouseOverUi);
@@ -442,8 +447,20 @@ void MainWindow::renderMenu()
         0, renderEngine.getShaderHandle("distantstars"));
 }
 
-void MainWindow::renderUniverse()
+void MainWindow::renderUniverse(bool mouseOverUi)
 {
+    if (model.getGameState() == ClientGameState::GameLoop && !mouseOverUi
+        && !userInterface.isMenuOpen())
+    {
+        if (!model.hoverCrosshairTarget())
+        {
+            model.updateHover(renderEngine, mouseState.mouseCoords);
+        }
+    }
+    else
+    {
+        model.clearHoveredEntity();
+    }
     float zoom = renderEngine.getWorldZoom();
     smath::Rect viewportRect;
     renderEngine.getViewportRect(viewportRect);
@@ -587,7 +604,10 @@ void MainWindow::processMouseMap(float zoom)
 
 void MainWindow::processMouseThirdPerson(float zoom)
 {
-    model.getThirdPersonControl().ptrPos = mouseState.mouseCoords.sectorPos;
+    if (!controllerUsed)
+    {
+        model.getThirdPersonControl().ptrPos = mouseState.mouseCoords.sectorPos;
+    }
 }
 
 void MainWindow::drawWorldRectangle(const def::SectorCoords& A,
@@ -808,6 +828,25 @@ void MainWindow::setupMouseState()
         glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_MIDDLE) == GLFW_PRESS;
 }
 
+void MainWindow::updateControllerUsed()
+{
+    constexpr float minMovement = 4.0f;  // [px], a mouse is never quite still
+    if (gamepad.isUsed())
+    {
+        controllerUsed = true;
+        lastUsedMousePos = mouseState.mousePos;
+    }
+    else if (glm::distance(mouseState.mousePos, lastUsedMousePos) > minMovement
+             || mouseState.buttons[0] || mouseState.buttons[1]
+             || mouseState.buttons[2])
+    {
+        controllerUsed = false;
+        lastUsedMousePos = mouseState.mousePos;
+    }
+    model.setAimStick(controllerUsed ? std::optional<vec2>(aimStick)
+                                     : std::nullopt);
+}
+
 void MainWindow::ProcessMouseStateNoui()
 {
     renderEngine.screenToSectorCoords(mouseState.mousePos,
@@ -943,13 +982,6 @@ void MainWindow::onKey(int key, int scancode, int action, int mods)
             return;
         }
     }
-
-    if (action == GLFW_PRESS && key == GLFW_KEY_M)
-    {
-        model.toggleMap();
-        return;
-    }
-
 
     // Check specific event types
     InputEvent::Identifier identifier = InputEvent::Key::encodeIdentifier(
@@ -1299,101 +1331,203 @@ void MainWindow::onAfterLoadWorld()
     renderEngine.setWorldShape(&model.getWorldShape());
 }
 
+void MainWindow::setupGamepad()
+{
+    const auto stickConfig =
+        [this](const char* stick, const Gamepad::StickConfig& def)
+    {
+        const auto get = [&](const char* name, float value, float max)
+        {
+            return std::clamp(
+                CFG_FLOAT(config, value, "input", "gamepad", stick, name),
+                0.0f,
+                max);
+        };
+        return Gamepad::StickConfig{
+            .deadband = get("deadband", def.deadband, 0.9f),
+            .axisDeadband = get("axis-deadband", def.axisDeadband, 0.9f),
+            .curve = std::max(0.1f, get("curve", def.curve, 10.0f))};
+    };
+    gamepad.setConfig(
+        {.leftStick =
+             stickConfig("left-stick", {.axisDeadband = 0.1f, .curve = 1.4f}),
+         .rightStick = stickConfig("right-stick", {}),
+         .triggerThreshold =
+             CFG_FLOAT(config, 0.5f, "input", "gamepad", "trigger-threshold")});
+    driveStick.setMaxTurnRate(
+        CFG_FLOAT(config, 1.8f, "input", "gamepad", "turn-rate"));
+    userInterface.getUserInput().setButtonConfig(
+        [this](const string& actionId, std::optional<GamepadInput> def)
+        {
+            const auto value = config.get(
+                {"input", "gamepad", "buttons", actionId}, string(""));
+            const auto* name = std::get_if<string>(&value);
+            if (name && name->empty())
+            {
+                return def;
+            }
+            if (name && *name == "none")
+            {
+                return std::optional<GamepadInput>();
+            }
+            const auto button = name ? parseGamepadInput(*name) : std::nullopt;
+            if (!button)
+            {
+                LG_E("Unknown controller button for {}", actionId);
+                return def;
+            }
+            return button;
+        });
+}
+
 void MainWindow::setupGeneralCtrl()
 {
     UserInput& userInput = userInterface.getUserInput();
-    userInput.addEvents(
+    userInput.addAction({InputEvent::Environment::General},
+                        {.id = "menu",
+                         .name = "Menu",
+                         .description = "Open Menu and close windows",
+                         .bindings = {InputAction::KeyBinding{GLFW_KEY_ESCAPE},
+                                      GamepadInput::Start},
+                         .onPress = [this]()
+                         {
+                             userInterface.processMenuKey(
+                                 model.getGameState()
+                                 != ClientGameState::MainMenu);
+                         }});
+    userInput.addAction(
         {InputEvent::Environment::General},
-        "Menu",
-        "Open Menu and close windows",
-        InputEvent::Key{.key = GLFW_KEY_ESCAPE,
-                        .modifiers = 0,
-                        .action = GLFW_PRESS,
-                        .callback = [this](const ui::InputEvent::EventData&)
-                        {
-                            userInterface.processMenuKey(
-                                model.getGameState()
-                                != ClientGameState::MainMenu);
-                            return true;
-                        }});
+        {.id = "toggle-map",
+         .name = "Toggle map",
+         .description = "Switch between ship and map",
+         .bindings = {InputAction::KeyBinding{GLFW_KEY_M}, GamepadInput::Back},
+         .onPress = [this]() { model.toggleMap(); }});
 }
 
 void MainWindow::setupThirdPersonCtrl()
 {
+    using Control = def::ThirdPersonControl;
     UserInput& userInput = userInterface.getUserInput();
 
-    auto add = [&](const char* name,
+    auto add = [&](const char* id,
+                   const char* name,
                    const char* description,
-                   uint16_t key,
-                   void (def::ThirdPersonControl::*onPress)(),
-                   void (def::ThirdPersonControl::*onRelease)())
+                   vector<InputAction::Binding> bindings,
+                   void (Control::*onPress)(),
+                   void (Control::*onRelease)())
     {
-        userInput.addKeyPressReleasePairs(
-            {ui::InputEvent::Environment::ThirdPerson},
-            name,
-            description,
-            key,
-            0,
-            [this, onPress](const ui::InputEvent::EventData&)
-            {
-                (model.getThirdPersonControl().*onPress)();
-                return true;
-            },
-            [this, onRelease](const ui::InputEvent::EventData&)
-            {
-                (model.getThirdPersonControl().*onRelease)();
-                return true;
-            });
+        userInput.addAction(
+            {InputEvent::Environment::ThirdPerson},
+            {.id = id,
+             .name = name,
+             .description = description,
+             .bindings = std::move(bindings),
+             .onPress = [this, onPress]()
+             { (model.getThirdPersonControl().*onPress)(); },
+             .onRelease = [this, onRelease]()
+             { (model.getThirdPersonControl().*onRelease)(); }});
     };
+    auto key = [](uint16_t key) { return InputAction::KeyBinding{key}; };
 
-    add("Accelerate",
+    add("accelerate",
+        "Accelerate",
         "Accelerate the third person control",
-        GLFW_KEY_W,
-        &def::ThirdPersonControl::acc,
-        &def::ThirdPersonControl::stopAcc);
-    add("Decelerate",
+        {key(GLFW_KEY_W)},
+        &Control::acc,
+        &Control::stopAcc);
+    add("decelerate",
+        "Decelerate",
         "Decelerate the third person control",
-        GLFW_KEY_S,
-        &def::ThirdPersonControl::dec,
-        &def::ThirdPersonControl::stopDec);
-    add("Rotate left",
+        {key(GLFW_KEY_S)},
+        &Control::dec,
+        &Control::stopDec);
+    add("rotate-left",
+        "Rotate left",
         "Rotate the third person control counter-clockwise",
-        GLFW_KEY_Q,
-        &def::ThirdPersonControl::rotateCCW,
-        &def::ThirdPersonControl::stopRotateCCW);
-    add("Rotate right",
+        {key(GLFW_KEY_Q)},
+        &Control::rotateCCW,
+        &Control::stopRotateCCW);
+    add("rotate-right",
+        "Rotate right",
         "Rotate the third person control clockwise",
-        GLFW_KEY_E,
-        &def::ThirdPersonControl::rotateCW,
-        &def::ThirdPersonControl::stopRotateCW);
-    add("Strafe left",
+        {key(GLFW_KEY_E)},
+        &Control::rotateCW,
+        &Control::stopRotateCW);
+    add("strafe-left",
+        "Strafe left",
         "Strafe the third person control left",
-        GLFW_KEY_A,
-        &def::ThirdPersonControl::strafeLeft,
-        &def::ThirdPersonControl::stopStrafeLeft);
-    add("Strafe right",
+        {key(GLFW_KEY_A)},
+        &Control::strafeLeft,
+        &Control::stopStrafeLeft);
+    add("strafe-right",
+        "Strafe right",
         "Strafe the third person control right",
-        GLFW_KEY_D,
-        &def::ThirdPersonControl::strafeRight,
-        &def::ThirdPersonControl::stopStrafeRight);
-    userInput.addKeyPressReleasePairs(
-        {ui::InputEvent::Environment::ThirdPerson},
+        {key(GLFW_KEY_D)},
+        &Control::strafeRight,
+        &Control::stopStrafeRight);
+    add("fire",
         "Fire weapons",
         "Fire the third person control's weapons",
-        GLFW_KEY_SPACE,
-        0,
-        [this](const ui::InputEvent::EventData& eventData)
-        {
-            model.getThirdPersonControl().flags |=
-                def::ThirdPersonControl::FLG_FIRE_WEAPONS;
-            return true;
-        },
-        [this](const ui::InputEvent::EventData& eventData)
-        {
-            model.getThirdPersonControl().flags &=
-                ~def::ThirdPersonControl::FLG_FIRE_WEAPONS;
-            return true;
-        });
+        {key(GLFW_KEY_SPACE), GamepadInput::RightTrigger},
+        &Control::fire,
+        &Control::stopFire);
+
+    // Left stick: forward and turn, or strafe while the button is pressed
+    userInput.addAction(
+        {InputEvent::Environment::ThirdPerson},
+        {.id = "strafe-mode",
+         .name = "Strafe mode",
+         .description = "The stick strafes instead of turning",
+         .bindings = {GamepadInput::LeftTrigger},
+         .onPress = [this]() { driveStick.setStrafe(true); },
+         .onRelease = [this]() { driveStick.setStrafe(false); }});
+    auto addAxis = [&](const char* name,
+                       const char* description,
+                       GamepadStickAxis axis,
+                       void (def::DriveStick::*set)(float))
+    {
+        userInput.addEvent(
+            InputEvent::Environment::ThirdPerson,
+            name,
+            description,
+            InputEvent::GamepadAxis{
+                .axis = axis,
+                .callback = [this, set](const InputEvent::EventData& data)
+                {
+                    (driveStick
+                     .*set)(std::get<InputEvent::GamepadAxisData>(data).value);
+                    return true;
+                }});
+    };
+    addAxis("Turn or strafe",
+            "Turn or strafe the third person control",
+            GamepadStickAxis::LeftX,
+            &def::DriveStick::setX);
+    addAxis("Thrust",
+            "Accelerate or decelerate the third person control",
+            GamepadStickAxis::LeftY,
+            &def::DriveStick::setY);
+
+    // Right stick: crosshair
+    for (const auto axis : {GamepadStickAxis::RightX, GamepadStickAxis::RightY})
+    {
+        userInput.addEvent(
+            InputEvent::Environment::ThirdPerson,
+            "Aim",
+            "Move the crosshair",
+            InputEvent::GamepadAxis{
+                .axis = axis,
+                .callback = [this, axis](const InputEvent::EventData& data)
+                {
+                    const float value =
+                        std::get<InputEvent::GamepadAxisData>(data).value;
+                    // y of the world goes down
+                    (axis == GamepadStickAxis::RightX ? aimStick.x
+                                                      : aimStick.y) =
+                        axis == GamepadStickAxis::RightX ? value : -value;
+                    return true;
+                }});
+    }
 }
 
 void MainWindow::determineUiEnvironment()
@@ -1439,82 +1573,67 @@ void MainWindow::setupMapCtrl()
                                   ui::InputEvent::Environment::Tactical,
                                   ui::InputEvent::Environment::ModdingTools};
 
-    auto addPanY = [&](const char* name,
-                       const char* description,
-                       uint16_t key,
-                       gfx::PanDirection direction)
+    auto addPan = [&](const char* id,
+                      const char* name,
+                      const char* description,
+                      uint16_t key,
+                      GamepadInput button,
+                      gfx::PanDirection MainWindow::* pan,
+                      gfx::PanDirection direction)
     {
-        userInput.addKeyPressReleasePairs(
+        userInput.addAction(
             mapEnvironments,
-            name,
-            description,
-            key,
-            0,
-            [this, direction](const ui::InputEvent::EventData&)
-            {
-                panY = direction;
-                return true;
-            },
-            [this, direction](const ui::InputEvent::EventData&)
-            {
-                if (panY == direction)
-                {
-                    panY = gfx::PanDirection::Stop;
-                    return true;
-                }
-                return false;
-            });
+            {.id = id,
+             .name = name,
+             .description = description,
+             .bindings = {InputAction::KeyBinding{key}, button},
+             .onPress = [this, pan, direction]() { this->*pan = direction; },
+             .onRelease =
+                 [this, pan, direction]()
+             {
+                 if (this->*pan == direction)
+                 {
+                     this->*pan = gfx::PanDirection::Stop;
+                 }
+             }});
     };
 
-    auto addPanX = [&](const char* name,
-                       const char* description,
-                       uint16_t key,
-                       gfx::PanDirection direction)
-    {
-        userInput.addKeyPressReleasePairs(
-            mapEnvironments,
-            name,
-            description,
-            key,
-            0,
-            [this, direction](const ui::InputEvent::EventData&)
-            {
-                panX = direction;
-                return true;
-            },
-            [this, direction](const ui::InputEvent::EventData&)
-            {
-                if (panX == direction)
-                {
-                    panX = gfx::PanDirection::Stop;
-                    return true;
-                }
-                return false;
-            });
-    };
+    addPan("pan-up",
+           "Pan Up",
+           "Pan the map up",
+           GLFW_KEY_W,
+           GamepadInput::DpadUp,
+           &MainWindow::panY,
+           gfx::PanDirection::Up);
+    addPan("pan-down",
+           "Pan Down",
+           "Pan the map down",
+           GLFW_KEY_S,
+           GamepadInput::DpadDown,
+           &MainWindow::panY,
+           gfx::PanDirection::Down);
+    addPan("pan-left",
+           "Pan Left",
+           "Pan the map left",
+           GLFW_KEY_A,
+           GamepadInput::DpadLeft,
+           &MainWindow::panX,
+           gfx::PanDirection::Left);
+    addPan("pan-right",
+           "Pan Right",
+           "Pan the map right",
+           GLFW_KEY_D,
+           GamepadInput::DpadRight,
+           &MainWindow::panX,
+           gfx::PanDirection::Right);
 
-    addPanY("Pan Up", "Pan the map up", GLFW_KEY_W, gfx::PanDirection::Up);
-    addPanY(
-        "Pan Down", "Pan the map down", GLFW_KEY_S, gfx::PanDirection::Down);
-    addPanX(
-        "Pan Left", "Pan the map left", GLFW_KEY_A, gfx::PanDirection::Left);
-    addPanX(
-        "Pan Right", "Pan the map right", GLFW_KEY_D, gfx::PanDirection::Right);
-
-    userInput.addEvents(
-        {ui::InputEvent::Environment::Strategic,
-         ui::InputEvent::Environment::Tactical},
-        "Center on Player",
-        "Center the view on the map on the player's position",
-        ui::InputEvent::Key{.key = GLFW_KEY_P,
-                            .action = GLFW_PRESS,
-                            .callback =
-                                [this](const ui::InputEvent::EventData&)
-                            {
-                                model.centerViewOnPlayer();
-                                return true;
-                            }},
-        ui::InputEvent::INVALID_ID);
+    userInput.addAction(
+        {InputEvent::Environment::Strategic, InputEvent::Environment::Tactical},
+        {.id = "center-on-player",
+         .name = "Center on Player",
+         .description = "Center the view on the map on the player's position",
+         .bindings = {InputAction::KeyBinding{GLFW_KEY_P}, GamepadInput::Y},
+         .onPress = [this]() { model.centerViewOnPlayer(); }});
 }
 
 }  // namespace ui

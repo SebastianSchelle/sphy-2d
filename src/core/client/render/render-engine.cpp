@@ -38,6 +38,7 @@ bgfx::VertexLayout PosColorVertex::ms_decl;
 bgfx::VertexLayout PosColorShapeVertex::ms_decl;
 bgfx::VertexLayout BeamVertex::ms_decl;
 bgfx::VertexLayout VertexSpine::ms_decl;
+bgfx::VertexLayout SelectionVertex::ms_decl;
 
 static const PosVertex vertRectangle[] = {{-0.5f, -0.5f},
                                           {0.5f, -0.5f},
@@ -190,6 +191,7 @@ bool RenderEngine::initPre()
     PosColorShapeVertex::init();
     BeamVertex::init();
     VertexSpine::init();
+    SelectionVertex::init();
 
     vbhRectangle = bgfx::createVertexBuffer(
         bgfx::copy(vertRectangle, sizeof(vertRectangle)), PosVertex::ms_decl);
@@ -302,6 +304,13 @@ bool RenderEngine::initPost()
         LG_E("Could not load texrect shader");
         shutdown();
     }
+    shaderHandleShip = getShaderHandle("ship");
+    shaderHandleTexRectTop = getShaderHandle("texrecttop");
+    if (!shaderHandleShip.isValid() || !shaderHandleTexRectTop.isValid())
+    {
+        LG_E("Could not load ship or texrecttop shader");
+        shutdown();
+    }
     shaderHandleBeam = getShaderHandle("beam");
     if (!shaderHandleBeam.isValid())
     {
@@ -312,6 +321,15 @@ bool RenderEngine::initPost()
     if (!shaderHandleParticle.isValid())
     {
         LG_E("Could not load particle shader");
+        shutdown();
+    }
+    shaderHandleMuzzle = getShaderHandle("muzzle");
+    shaderHandleSelection = getShaderHandle("selection");
+    shaderHandleCrosshair = getShaderHandle("crosshair");
+    if (!shaderHandleMuzzle.isValid() || !shaderHandleSelection.isValid()
+        || !shaderHandleCrosshair.isValid())
+    {
+        LG_E("Could not load muzzle, selection or crosshair shader");
         shutdown();
     }
     shaderHandleDustBack = getShaderHandle("dustback");
@@ -1261,7 +1279,145 @@ void RenderEngine::drawBeam(const glm::vec2& start,
     }
 }
 
+void RenderEngine::drawSelectionFrame(const SelectionFrame& frame)
+{
+    // Layout of the shader, in pixels
+    constexpr float padding = 5.0f;  // between ship and frame
+    constexpr float minHalfSize = 9.0f;
+    constexpr float minHeaderWidth = 30.0f;  // half of it
+    constexpr float headerHeight = 24.0f;
+    constexpr float border = 14.0f;  // for the glow
+    constexpr float iconSize = 15.0f;
+
+    auto& texLib = textureLoader.getTextureLib();
+    const Texture* texture = texLib.getItem(frame.icon);
+    if (!texture)
+    {
+        texture = texLib.getItem(textureHandleFallback);
+        if (!texture)
+        {
+            return;
+        }
+    }
+    prepareTransient(
+        RenderState::DrawTransient,
+        kWorldView,
+        texture->getTexIdent().texHandle,
+        shaderHandleSelection,
+        SelectionVertex::ms_decl,
+        BGFX_STATE_WRITE_RGB
+            | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
+                                    BGFX_STATE_BLEND_INV_SRC_ALPHA),
+        6,
+        4);
+
+    const vec2 halfSize = glm::max(0.5f * frame.size * worldZoom + padding,
+                                   vec2(minHalfSize, minHalfSize));
+    const float halfWidth = std::max(halfSize.x, minHeaderWidth) + border;
+    const float top = -halfSize.y - headerHeight - 0.5f * border;
+    const float bottom = halfSize.y + border;
+
+    vec2 iconPx(1.0f, 1.0f);
+    getTexturePixelSize(frame.icon, iconPx);
+    iconPx *= iconSize / std::max({iconPx.x, iconPx.y, 1.0f});
+    const auto& uv = texture->getRelBounds();
+
+    auto* vertices = (SelectionVertex*)tvbGen.data;
+    auto* indices = (uint16_t*)tibGen.data;
+    const uint32_t vertexOffs = trsVertCnt;
+    for (int i = 0; i < 4; ++i)
+    {
+        const vec2 local(i % 2 == 0 ? -halfWidth : halfWidth,
+                         i < 2 ? top : bottom);
+        const vec2 pos = frame.pos + local / worldZoom;
+        vertices[trsVertCnt++] =
+            SelectionVertex{.x = pos.x,
+                            .y = pos.y,
+                            .rgba = frame.colorABGR,
+                            .localX = local.x,
+                            .localY = local.y,
+                            .halfWidth = halfSize.x,
+                            .halfHeight = halfSize.y,
+                            .hull = frame.hull,
+                            .shield = frame.shield,
+                            .selected = frame.selected ? 1.0f : 0.0f,
+                            .iconLayer = float(texture->getTexIdent().layerIdx),
+                            .iconU = uv.x,
+                            .iconV = uv.y,
+                            .iconUSize = uv.z,
+                            .iconVSize = uv.w,
+                            .iconWidth = iconPx.x,
+                            .iconHeight = iconPx.y};
+    }
+    for (const int i : {0, 1, 2, 1, 3, 2})
+    {
+        indices[trsIndCnt++] = vertexOffs + i;
+    }
+}
+
+void RenderEngine::drawCrosshair(const vec2& pos,
+                                 float lock,
+                                 uint32_t colorABGR)
+{
+    constexpr float halfSize = 24.0f;  // [px], see the shader
+    const Texture* texture =
+        textureLoader.getTextureLib().getItem(textureHandleFallback);
+    if (!texture)
+    {
+        return;
+    }
+    prepareTransient(
+        RenderState::DrawTransient,
+        kWorldView,
+        texture->getTexIdent().texHandle,
+        shaderHandleCrosshair,
+        SelectionVertex::ms_decl,
+        BGFX_STATE_WRITE_RGB
+            | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
+                                    BGFX_STATE_BLEND_INV_SRC_ALPHA),
+        6,
+        4);
+    auto* vertices = (SelectionVertex*)tvbGen.data;
+    auto* indices = (uint16_t*)tibGen.data;
+    const uint32_t vertexOffs = trsVertCnt;
+    for (int i = 0; i < 4; ++i)
+    {
+        const vec2 local(i % 2 == 0 ? -halfSize : halfSize,
+                         i < 2 ? -halfSize : halfSize);
+        const vec2 corner = pos + local / worldZoom;
+        vertices[trsVertCnt++] = SelectionVertex{.x = corner.x,
+                                                 .y = corner.y,
+                                                 .rgba = colorABGR,
+                                                 .localX = local.x,
+                                                 .localY = local.y,
+                                                 .hull = lock};
+    }
+    for (const int i : {0, 1, 2, 1, 3, 2})
+    {
+        indices[trsIndCnt++] = vertexOffs + i;
+    }
+}
+
 void RenderEngine::drawParticles(const std::vector<ParticleInstance>& particles)
+{
+    submitParticles(particles,
+                    shaderHandleParticle,
+                    BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
+                                          BGFX_STATE_BLEND_INV_SRC_COLOR));
+}
+
+void RenderEngine::drawEffects(const std::vector<ParticleInstance>& particles)
+{
+    submitParticles(particles,
+                    shaderHandleMuzzle,
+                    BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
+                                          BGFX_STATE_BLEND_INV_SRC_ALPHA));
+}
+
+void RenderEngine::submitParticles(
+    const std::vector<ParticleInstance>& particles,
+    ShaderHandle shader,
+    uint64_t state)
 {
     const uint16_t stride = sizeof(ParticleInstance);
     const uint32_t num = bgfx::getAvailInstanceDataBuffer(
@@ -1275,14 +1431,11 @@ void RenderEngine::drawParticles(const std::vector<ParticleInstance>& particles)
     bgfx::allocInstanceDataBuffer(&buffer, num, stride);
     memcpy(buffer.data, particles.data(), size_t(num) * stride);
     bgfx::setUniform(u_proj, worldViewProj);
-    bgfx::setState(BGFX_STATE_WRITE_RGB
-                   | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
-                                           BGFX_STATE_BLEND_INV_SRC_COLOR));
+    bgfx::setState(BGFX_STATE_WRITE_RGB | state);
     bgfx::setVertexBuffer(0, vbhRectangle);
     bgfx::setIndexBuffer(ibhRectangle);
     bgfx::setInstanceDataBuffer(&buffer, 0, num);
-    bgfx::submit(kWorldView,
-                 compiledShaderLib.getItem(shaderHandleParticle)->getHandle());
+    bgfx::submit(kWorldView, compiledShaderLib.getItem(shader)->getHandle());
 }
 
 tim::Timepoint RenderEngine::getStartTime() const
@@ -1378,6 +1531,56 @@ void RenderEngine::queueTexRect(const glm::vec2& pos,
                                 const glm::vec2& uvOffset,
                                 const glm::vec2& uvScale)
 {
+    // Ships are between both, see zIdxShipHull and gobj::ModuleSlotZOffset
+    constexpr int8_t maxBelow = 20;
+    queueTexRect(pos,
+                 size,
+                 textureHandle,
+                 rotationRad,
+                 zIndex,
+                 colorABGR,
+                 viewId,
+                 uvOffset,
+                 uvScale,
+                 zIndex <= maxBelow ? TexRectLayer::Below : TexRectLayer::Above,
+                 glm::vec2(0.0f));
+}
+
+void RenderEngine::queueShipTexRect(const glm::vec2& pos,
+                                    const glm::vec2& size,
+                                    TextureHandle textureHandle,
+                                    float rotationRad,
+                                    int8_t zIndex,
+                                    const glm::vec2& uvOffset,
+                                    const glm::vec2& uvScale,
+                                    float damage,
+                                    float seed)
+{
+    queueTexRect(pos,
+                 size,
+                 textureHandle,
+                 rotationRad,
+                 zIndex,
+                 0xffffffff,
+                 kWorldView,
+                 uvOffset,
+                 uvScale,
+                 TexRectLayer::Ship,
+                 {damage, seed});
+}
+
+void RenderEngine::queueTexRect(const glm::vec2& pos,
+                                const glm::vec2& size,
+                                TextureHandle textureHandle,
+                                float rotationRad,
+                                int8_t zIndex,
+                                uint32_t colorABGR,
+                                bgfx::ViewId viewId,
+                                const glm::vec2& uvOffset,
+                                const glm::vec2& uvScale,
+                                TexRectLayer layer,
+                                const glm::vec2& damageSeed)
+{
     auto& texLib = textureLoader.getTextureLib();
     Texture* texture = texLib.getItem(textureHandle);
     if (!texture)
@@ -1402,19 +1605,26 @@ void RenderEngine::queueTexRect(const glm::vec2& pos,
             glm::vec4(texture->getRelBounds()),
             vec4(rotationRad,
                  static_cast<float>(texture->getTexIdent().layerIdx),
-                 0.0f,
-                 0.0f),
+                 damageSeed.x,
+                 damageSeed.y),
             vec4(uvOffset.x, uvOffset.y, uvScale.x, uvScale.y),
             vec4(r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f),
-        }});
+        },
+        viewId,
+        layer});
     insert_sorted(texRectSorted,
                   ZSortEntry{
+                      layer,
                       static_cast<uint32_t>(texRectData.size() - 1),
                       zIndex,
                       static_cast<uint16_t>(arrayHandle.idx),
                   },
                   [](const ZSortEntry& a, const ZSortEntry& b)
                   {
+                      if (a.layer != b.layer)
+                      {
+                          return a.layer > b.layer;
+                      }
                       if (a.zIndex != b.zIndex)
                       {
                           return a.zIndex > b.zIndex;
@@ -1449,8 +1659,11 @@ void RenderEngine::submitTexRects()
     bgfx::setVertexBuffer(0, vbhRectangle);
     bgfx::setIndexBuffer(ibhRectangle);
     bgfx::setInstanceDataBuffer(&idbTex, 0, (uint32_t)currentTexRectCount);
-    bgfx::submit(currViewId,
-                 compiledShaderLib.getItem(shaderHandleTexRect)->getHandle());
+    const ShaderHandle shader =
+        currLayer == TexRectLayer::Ship    ? shaderHandleShip
+        : currLayer == TexRectLayer::Above ? shaderHandleTexRectTop
+                                           : shaderHandleTexRect;
+    bgfx::submit(currViewId, compiledShaderLib.getItem(shader)->getHandle());
 
     currentTexRectCount = 0;
     currTex = BGFX_INVALID_HANDLE;
@@ -1471,7 +1684,8 @@ void RenderEngine::flushQueuedTexRect()
     const bgfx::TextureHandle arrayHandle =
         texRectData[entry.vecIdx].arrayHandle;
     if (currentTexRectCount > 0 && bgfx::isValid(currTex)
-        && (currTex.idx != arrayHandle.idx || currViewId != wrapper.viewId))
+        && (currTex.idx != arrayHandle.idx || currViewId != wrapper.viewId
+            || currLayer != wrapper.layer))
     {
         submitTexRects();
     }
@@ -1490,6 +1704,7 @@ void RenderEngine::flushQueuedTexRect()
         }
         currTex = arrayHandle;
         currViewId = wrapper.viewId;
+        currLayer = wrapper.layer;
     }
 
     TexRectData* inst =

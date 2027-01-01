@@ -1,6 +1,8 @@
-#include <task-system.hpp>
-#include <memory>
+#include <comp-phy.hpp>
 #include <magic_enum/magic_enum.hpp>
+#include <memory>
+#include <sector.hpp>
+#include <task-system.hpp>
 
 namespace ai
 {
@@ -24,6 +26,7 @@ void TaskStack::setDefaultTask(const taskdata::TaskData& defaultTask)
 void TaskStack::addTaskFirst(const taskdata::TaskData& task)
 {
     tasks.push_back(task);
+    watchdog.reset();
 }
 
 void TaskStack::addTaskLast(const taskdata::TaskData& task)
@@ -35,6 +38,36 @@ void TaskStack::addTaskReplaceAll(const taskdata::TaskData& task)
 {
     tasks.clear();
     tasks.push_back(task);
+    watchdog.reset();
+}
+
+void TaskStack::popTask()
+{
+    tasks.pop_back();
+    watchdog.reset();
+}
+
+bool TaskStack::isTimedOut(TaskFunArgs* args)
+{
+    const long timeout = args->ptrHandle->taskTimeout;
+    if (timeout <= 0)
+    {
+        return false;
+    }
+    return std::visit(
+        [&](const auto& task)
+        {
+            if constexpr (requires { task.getProgress(args); })
+            {
+                return !watchdog.update(
+                    task.getProgress(args), args->ptrHandle->simTime, timeout);
+            }
+            else
+            {
+                return false;
+            }
+        },
+        tasks.back());
 }
 
 TaskFunResult TaskStack::runTask(TaskFunArgs* args)
@@ -64,6 +97,12 @@ TaskFunResult TaskStack::runTask(TaskFunArgs* args)
         {
             waypoint = &go->config.target;
         }
+        else if (const auto* collect =
+                     std::get_if<taskdata::CollectItem>(&next))
+        {
+            args->nextPos = collect->config.pos;
+            args->nextStop = true;
+        }
         else if (const auto* patrol = std::get_if<taskdata::Patrol>(&next);
                  patrol
                  && patrol->state.currentWayPointIndex
@@ -81,9 +120,27 @@ TaskFunResult TaskStack::runTask(TaskFunArgs* args)
     auto& task = tasks.back();
     auto result = std::visit(
         [args](auto& taskData) { return taskData.function(args); }, task);
-    if (result != TaskFunResult::Continue)
+    if (result == TaskFunResult::Continue)
     {
-        tasks.pop_back();
+        if (isTimedOut(args))
+        {
+            LG_D("Task of entity {} made no progress, remove it",
+                 args->entityId);
+            popTask();
+            // Nothing else would stop the ship if there is no other task
+            if (auto* moveCtrl = args->sector->getRegistry()
+                                     ->getRegistry()
+                                     ->try_get<ecs::MoveCtrl>(args->entity))
+            {
+                moveCtrl->stop();
+            }
+            *args->nextRunFrame = args->ptrHandle->frameCnt + 1;
+            return TaskFunResult::Failed;
+        }
+    }
+    else
+    {
+        popTask();
         if (result == TaskFunResult::Done && args->hasNext)
         {
             *args->nextRunFrame = args->ptrHandle->frameCnt + 1;

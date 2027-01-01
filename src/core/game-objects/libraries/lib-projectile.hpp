@@ -23,6 +23,9 @@ struct Projectile
     TexturesHandle textures = TexturesHandle::Invalid();
     // Played where the projectile hits something, optional
     SfxRef sfxImpact;
+    // Sparks and debris where it hits something
+    float impactSize = 1.0f;
+    uint32_t impactColor = 0xff50b4ff;  // ABGR, of the sparks
 
     static Projectile fromYaml(const YAML::Node& node,
                                const con::ItemLib<gobj::Textures>& texturesLib,

@@ -48,23 +48,96 @@ void initCollisions(const cfg::ConfigManager& config)
         CFG_FLOAT(config, 1.0f, CFG_PATH_COLLISION, "event-min-speed");
 }
 
+/** Only for entities of this sector, or if no sector is updated */
+static void readFollowTarget(MoveCtrl::Follow& follow,
+                             world::Sector* sector,
+                             entt::entity target)
+{
+    const auto* reg = sector->getRegistry()->getRegistry();
+    const auto* transform = reg->try_get<Transform>(target);
+    const auto* physicsBody = reg->try_get<PhysicsBody>(target);
+    follow.known = transform != nullptr;
+    if (transform)
+    {
+        follow.pos = {.pos = sector->getCoords(), .sectorPos = transform->pos};
+        // Nothing moves in inactive sectors
+        follow.vel = physicsBody && sector->isActive() ? physicsBody->vel
+                                                       : vec2(0.0f, 0.0f);
+    }
+}
+
+/** Updates position and velocity, returns false if the target is gone */
+static bool updateFollow(MoveCtrl::Follow& follow,
+                         EntityId self,
+                         world::Sector* sector,
+                         float dt,
+                         PtrHandle* ptrHandle)
+{
+    constexpr uint32_t kRemoteInterval = 6;  // [ticks]
+    const auto* slot = ptrHandle->registryMapping->getEntity(follow.target);
+    if (!slot)
+    {
+        follow.known = false;
+        return false;
+    }
+    if (slot->sectorId == sector->getId())
+    {
+        readFollowTarget(follow, sector, slot->entity);
+        return true;
+    }
+    // Other sectors can only be read between the updates
+    follow.pos.sectorPos += follow.vel * dt;
+    if (!follow.known || ptrHandle->frameCnt >= follow.nextRequestFrame)
+    {
+        follow.nextRequestFrame = ptrHandle->frameCnt + kRemoteInterval;
+        sector->addSingleThreadedTask(
+            [sector, self, target = follow.target](PtrHandle* ptrHandle)
+            {
+                auto* mapping = ptrHandle->registryMapping;
+                const auto* selfSlot = mapping->getEntity(self);
+                const auto* targetSlot = mapping->getEntity(target);
+                auto* targetSector =
+                    targetSlot
+                        ? ptrHandle->world->getSector(targetSlot->sectorId)
+                        : nullptr;
+                if (!selfSlot || selfSlot->sectorId != sector->getId()
+                    || !targetSector)
+                {
+                    return;
+                }
+                auto* moveCtrl =
+                    sector->getRegistry()->getRegistry()->try_get<MoveCtrl>(
+                        selfSlot->entity);
+                if (moveCtrl && moveCtrl->follow
+                    && moveCtrl->follow->target == target)
+                {
+                    readFollowTarget(
+                        *moveCtrl->follow, targetSector, targetSlot->entity);
+                }
+            });
+    }
+    return true;
+}
+
 void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
 {
     auto* reg = sector->getRegistry()->getRegistry();
-    reg->view<SectorId,
+    reg->view<EntityId,
+              SectorId,
               MoveCtrl,
               Transform,
               TransformCache,
               PhysicsBody,
               PhyThrust>()
         .each(
-            [ptrHandle, reg, dt](auto entity,
-                                 auto& sectorId,
-                                 auto& moveCtrl,
-                                 auto& transform,
-                                 auto& transformCache,
-                                 auto& physicsBody,
-                                 auto& phyThrust)
+            [ptrHandle, reg, sector, dt](auto entity,
+                                         const EntityId& entityId,
+                                         auto& sectorId,
+                                         auto& moveCtrl,
+                                         auto& transform,
+                                         auto& transformCache,
+                                         auto& physicsBody,
+                                         auto& phyThrust)
             {
                 vec2 d_w;
                 vec2 d_l;
@@ -89,6 +162,20 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                 {
                     calcLocalSpaceVectors(trgt);
                     return d_l;
+                };
+
+                // Desired velocity of a safety function
+                auto calcOverrideVel = [&](const vec2& v_vel_l)
+                {
+                    const auto& over = *moveCtrl.override;
+                    const vec2 toNode = toLocal(over.pos);
+                    if (over.maxSpd <= 0.0f || d_l_mag <= 1e-2f)
+                    {
+                        return vec2(0.0f, 0.0f);
+                    }
+                    const vec2 v_des_l = over.maxSpd * toNode / d_l_mag;
+                    return over.turn ? nav::limitSlide(v_des_l, v_vel_l)
+                                     : v_des_l;
                 };
 
                 // Thrust control =====================
@@ -135,16 +222,7 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                     vec2 v_des_l = vec2(0.0f, 0.0f);
                     if (moveCtrl.override)
                     {
-                        const auto& over = *moveCtrl.override;
-                        const vec2 toNode = toLocal(over.pos);
-                        if (over.maxSpd > 0.0f && d_l_mag > 1e-2f)
-                        {
-                            v_des_l = over.maxSpd * toNode / d_l_mag;
-                            if (over.turn)
-                            {
-                                v_des_l = nav::limitSlide(v_des_l, v_vel_l);
-                            }
-                        }
+                        v_des_l = calcOverrideVel(v_vel_l);
                     }
                     else if (!isAtTarget)
                     {
@@ -191,6 +269,46 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                     phyThrust.setThrustLocal(thrust, s, c);
                 };
 
+                // Direction of the front while following, in the world
+                std::optional<vec2> followDir;
+                auto ctrlFollow = [&]()
+                {
+                    auto& follow = *moveCtrl.follow;
+                    const vec2 v_vel_l =
+                        smath::rotateVec2(physicsBody.vel, -s, c);
+                    const vec2 maxAcc = vec2(phyThrust.thrustManeuverMax,
+                                             phyThrust.thrustMainMax)
+                                        / physicsBody.mass;
+                    const vec2 toTarget = toLocal(follow.pos);
+                    const vec2 toTargetWorld = d_w;
+                    if (d_l_mag > 1e-2f)
+                    {
+                        // Also used by the collision avoidance
+                        moveCtrl.spPos = {.pos = follow.pos.pos,
+                                          .sectorPos =
+                                              follow.pos.sectorPos
+                                              - d_w / d_l_mag * follow.dist};
+                    }
+                    if (moveCtrl.override)
+                    {
+                        ctrlVelLoc(calcOverrideVel(v_vel_l));
+                        return;
+                    }
+                    const vec2 want = nav::calcFollowVel(
+                        {.toTarget = toTarget,
+                         .targetVel = smath::rotateVec2(follow.vel, -s, c),
+                         .dist = follow.dist,
+                         .maxSpd = phyThrust.maxSpd,
+                         .blocked = moveCtrl.blockedRadius},
+                        maxAcc);
+                    // Look at the target if there is no need to fly
+                    constexpr float minTurnSpd = 8.0f;  // [m/s]
+                    followDir = glm::length(want) > minTurnSpd
+                                    ? smath::rotateVec2(want, s, c)
+                                    : toTargetWorld;
+                    ctrlVelLoc(nav::limitSlide(want, v_vel_l));
+                };
+
                 auto ctrlVelLocMain = [&](float trgt)
                 {
                     const float m = physicsBody.mass;
@@ -213,8 +331,34 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                     phyThrust.setThrustLocalManeuver(thrust, s, c);
                 };
 
+                const bool isFollow =
+                    moveCtrl.moveMode == MoveCtrl::MoveMode::Follow;
+                if (isFollow
+                    && (!moveCtrl.follow
+                        || !updateFollow(
+                            *moveCtrl.follow, entityId, sector, dt, ptrHandle)))
+                {
+                    // Nothing to follow anymore, the task has to react
+                    if (auto* ai = reg->template try_get<Ai>(entity))
+                    {
+                        ai->nextRunFrame = ptrHandle->frameCnt;
+                    }
+                }
+
                 switch (moveCtrl.moveMode)
                 {
+                    case MoveCtrl::MoveMode::Follow:
+                    {
+                        if (moveCtrl.hasTarget())
+                        {
+                            ctrlFollow();
+                        }
+                        else
+                        {
+                            ctrlVelLoc(vec2(0.0f, 0.0f));
+                        }
+                        break;
+                    }
                     case MoveCtrl::MoveMode::MoveTo:
                     {
                         if (!moveCtrl.nodePassed)
@@ -289,10 +433,23 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                 {
                     turnMode = MoveCtrl::TurnMode::None;
                 }
-                else if (isMoveTo && moveCtrl.override
+                else if ((isMoveTo || isFollow) && moveCtrl.override
                          && !moveCtrl.override->turn)
                 {
                     // Strafe
+                    turnMode = MoveCtrl::TurnMode::Brake;
+                }
+                else if (followDir)
+                {
+                    turnMode = MoveCtrl::TurnMode::None;
+                    if (glm::length(*followDir) > 1e-2f)
+                    {
+                        moveCtrl.spRot = atan2f(-followDir->x, followDir->y);
+                    }
+                    ctrlAngle(moveCtrl.spRot);
+                }
+                else if (isFollow && !moveCtrl.hasTarget())
+                {
                     turnMode = MoveCtrl::TurnMode::Brake;
                 }
                 switch (turnMode)
@@ -406,7 +563,15 @@ void sysPhyThrustImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
             physicsBody.acc += thrustApply / physicsBody.mass;
 
             // Reset thrust after each update cycle
-            phyThrust.thrustApplied = phyThrust.thrustLocal;
+            // Only the part which makes the ship faster is shown. The rest
+            // holds the speed against the drag.
+            phyThrust.thrustApplied =
+                phyThrust.thrustLocal
+                * nav::calcThrustEffect(phyThrust.thrustGlobal,
+                                        physicsBody.vel,
+                                        physicsBody.mass,
+                                        phyThrust.maxSpd,
+                                        ptrHandle->linDrag);
             phyThrust.torque = 0.0f;
             phyThrust.thrustGlobal = vec2(0.0f);
             phyThrust.thrustLocal = vec2(0.0f);

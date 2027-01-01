@@ -22,6 +22,8 @@ struct Obstacle
     vec2 vel;
     // It is more maneuverable and evades, so the own course is kept
     bool givesWay = false;
+    // The ship follows it and keeps the distance on its own
+    bool followed = false;
 };
 
 struct Ship
@@ -147,6 +149,7 @@ inline float calcHitTime(const con::AABB& self,
                          const std::vector<Obstacle>& obstacles,
                          float tMax,
                          bool skipGiveWay = false,
+                         bool skipFollowed = false,
                          float minTime = -1.0f)
 {
     for (const auto& obst : obstacles)
@@ -155,7 +158,7 @@ inline float calcHitTime(const con::AABB& self,
         {
             return tMax;
         }
-        if (skipGiveWay && obst.givesWay)
+        if ((skipGiveWay && obst.givesWay) || (skipFollowed && obst.followed))
         {
             continue;
         }
@@ -288,8 +291,14 @@ inline Maneuver chooseManeuver(const Ship& ship,
         const float tMax = std::min(params.horizon, tEnd);
         const float margin = params.safetyDist * (last.active ? 1.5f : 1.0f);
         const auto box = makeBox(false, margin);
-        directHit = calcHitTime(
-            box, margin, ship.pos, path, obstacles, tMax, !last.emergency);
+        directHit = calcHitTime(box,
+                                margin,
+                                ship.pos,
+                                path,
+                                obstacles,
+                                tMax,
+                                !last.emergency,
+                                true);
         if (directHit >= tMax)
         {
             return {};
@@ -336,6 +345,7 @@ inline Maneuver chooseManeuver(const Ship& ship,
                                       path,
                                       obstacles,
                                       params.horizon,
+                                      false,
                                       false,
                                       bestHit);
         // The latest collision is the best choice if there is no way out

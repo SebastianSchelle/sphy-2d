@@ -500,8 +500,9 @@ struct PhyThrust
     float thrustMainMax;
     float thrustManeuverMax;
     float maxSpd;
-    // Local thrust of the last tick, sent to the clients. The other values are
-    // already reset at this time.
+    // Local thrust of the last tick, sent to the clients. Without the part
+    // which has no effect anymore, because the ship has its highest speed. The
+    // other values are already reset at this time.
     glm::vec2 thrustApplied = {0.0f, 0.0f};
 
     void setThrustLocal(vec2 th, Transform& tr)
@@ -651,6 +652,7 @@ struct MoveCtrl
         Brake,
         BrakeMain,
         BrakeManeuver,
+        Follow,  // another entity, see Follow
     };
     /** What happens at the target of MoveTo */
     enum class ArriveMode : uint8_t
@@ -669,6 +671,18 @@ struct MoveCtrl
         bool emergency;  // others which have to give way did not
         uint32_t endFrame;
         uint8_t function = 0;
+    };
+
+    /** Target of MoveMode::Follow */
+    struct Follow
+    {
+        EntityId target;
+        float dist;  // between the centers [m]
+        // Set by sysMoveCtrl. Extrapolated if the target is in another sector
+        bool known = false;  // pos and vel are valid
+        def::SectorCoords pos;
+        vec2 vel = vec2(0.0f, 0.0f);
+        uint32_t nextRequestFrame = 0;
     };
 
     static const uint16_t VERSION = 1;
@@ -697,6 +711,40 @@ struct MoveCtrl
     bool nodePassed = false;     // coast until the task sets the next node
     float blockedRadius = 0.0f;  // an object is at the target, keep distance
     std::optional<Override> override;
+    std::optional<Follow> follow;
+
+    /** Can be called again for the same target, e.g. by each run of a task */
+    void startFollow(EntityId target, float dist)
+    {
+        if (moveMode != MoveMode::Follow || !follow || follow->target != target)
+        {
+            follow = Follow{.target = target};
+            posReached = false;
+            rotReached = false;
+            nodePassed = false;
+        }
+        follow->dist = dist;
+        moveMode = MoveMode::Follow;
+        turnMode = TurnMode::Forward;
+        faceDirData = MCForwardData{10.0f};
+    }
+
+    /** Flies to spPos on its own. It moves if another entity is followed. */
+    bool hasTarget() const
+    {
+        return moveMode == MoveMode::MoveTo
+               || (moveMode == MoveMode::Follow && follow && follow->known);
+    }
+
+    /** Brakes until the ship stands still */
+    void stop()
+    {
+        posReached = false;
+        rotReached = false;
+        nodePassed = false;
+        moveMode = MoveMode::Brake;
+        turnMode = TurnMode::Brake;
+    }
 
     /** True if the target is reached as required by arriveMode */
     bool isReached() const

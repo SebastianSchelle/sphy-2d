@@ -24,6 +24,7 @@
 #include <user-interface.hpp>
 #include <version.hpp>
 #include <world-def.hpp>
+#include <wreck.hpp>
 #define GLM_ENABLE_EXPERIMENTAL
 #include <glm/gtx/norm.hpp>
 
@@ -80,6 +81,13 @@ Model::Model(ui::UserInterface* userInterface,
         2.0f * cs.minEnergy,
         CFG_FLOAT(config, cs.maxEnergy, "audio", "collision", "max-energy"));
 
+    auto& es = explosionSound;
+    es.name = CFG_STRING(config, "explosion", "audio", "explosion", "name");
+    es.volume = CFG_FLOAT(config, es.volume, "audio", "explosion", "volume");
+    es.fullSize = std::max(
+        1.0f,
+        CFG_FLOAT(config, es.fullSize, "audio", "explosion", "full-size"));
+
     maxThrusterSounds = CFG_UINT(config, 16.0f, "audio", "max-thrusters");
 
     const gfx::CameraFollow::Config follow;
@@ -92,6 +100,22 @@ Model::Model(ui::UserInterface* userInterface,
                                 "third-person",
                                 "follow",
                                 "max-offset")});
+
+    const ui::Crosshair::Config aim;
+    const auto aimConfig = [&config](float value, const char* name)
+    {
+        return CFG_FLOAT(
+            config, value, "input", "gamepad", "crosshair", "auto-aim", name);
+    };
+    crosshair.setConfig({
+        .speed = CFG_FLOAT(
+            config, aim.speed, "input", "gamepad", "crosshair", "speed"),
+        .autoAim = aimConfig(1.0f, "enabled") > 0.0f,
+        .snapDistance = aimConfig(aim.snapDistance, "snap-distance"),
+        .releaseDistance = aimConfig(aim.releaseDistance, "release-distance"),
+        .lead = aimConfig(1.0f, "lead") > 0.0f,
+    });
+    aimAtAsteroids = aimConfig(1.0f, "asteroids") > 0.0f;
 
     registerConnectSequence();
 
@@ -241,13 +265,95 @@ void Model::handleGameEvents(bitsery::Deserializer<InputAdapter>& cmddes,
             LG_W("Invalid or unknown game event received");
             return;
         }
+        if (const auto* state = std::get_if<event::HullState>(&ev.data))
+        {
+            // At once. Later it could overwrite newer data which was requested
+            applyHullState(*state);
+            continue;
+        }
+        if (const auto* wrecked = std::get_if<event::ShipWrecked>(&ev.data))
+        {
+            makeWreck(*wrecked);  // same reason, the explosions start later
+        }
         eventQueue.push(ev);
     }
 }
 
+void Model::applyHullState(const event::HullState& state)
+{
+    auto& reg = clientRegistry.getRegistry();
+    const auto entity = clientRegistry.getEntity(state.entity, false);
+    if (auto* hull =
+            reg.valid(entity) ? reg.try_get<ecs::Hull>(entity) : nullptr)
+    {
+        hull->hp = state.hp;
+        hull->shield = state.shield;
+    }
+}
+
+gfx::ImpactFx::Hit Model::createImpact(ecs::EntityId target,
+                                       const glm::dvec2& pos,
+                                       const vec2& dir)
+{
+    using Material = gfx::ImpactFx::Material;
+    gfx::ImpactFx::Hit hit{.pos = pos,
+                           .normal = -dir,
+                           .vel = vec2(0.0f, 0.0f),
+                           .material = Material::Unknown,
+                           .size = 1.0f,
+                           .colorABGR = 0xffffffff};
+    auto& reg = clientRegistry.getRegistry();
+    const auto entity = clientRegistry.getEntity(target, false);
+    if (!reg.valid(entity))
+    {
+        return hit;
+    }
+    if (reg.all_of<ecs::Asteroid>(entity))
+    {
+        hit.material = Material::Stone;
+    }
+    else if (reg.any_of<ecs::Hull, ecs::Station, ecs::StationPart>(entity))
+    {
+        hit.material = Material::Metal;
+    }
+    ClientTransform now;
+    const auto* trHist = reg.try_get<TransformHist>(entity);
+    if (!trHist || !trHist->interpolate(rendertime, now, {.world = &world}))
+    {
+        return hit;
+    }
+    const auto center = toGlobalPos(now.sectorId, now.tr.pos);
+    hit.vel = calcVelocity(*trHist, now);
+    // The exact normal is not known: partly back to where the shot came from,
+    // partly away from the center
+    const vec2 outward = vec2(pos - center);
+    const vec2 normal =
+        outward * (0.7f / std::max(glm::length(outward), 1e-3f)) - dir;
+    if (glm::length(normal) > 1e-3f)
+    {
+        hit.normal = glm::normalize(normal);
+    }
+    return hit;
+}
+
+vec2 Model::calcVelocity(const TransformHist& trHist,
+                         const ClientTransform& now)
+{
+    // The newest sample is about the render delay ahead. The history does not
+    // reach far enough back to use older ones.
+    const long interval = trHist.newestTime() - rendertime;
+    if (interval < TIM_1S / 100)
+    {
+        return vec2(0.0f, 0.0f);
+    }
+    const auto next = trHist.latest();
+    return vec2(toGlobalPos(next.sectorId, next.tr.pos)
+                - toGlobalPos(now.sectorId, now.tr.pos))
+           / (float(interval) / float(TIM_1S));
+}
+
 void Model::processEvent(const event::Event& ev)
 {
-    // todo: effects, the start and stop of beam hits are not used yet
     const long delayMs = (rendertime - ev.time) / 1000;
     // Many old events are processed at once if the render time jumps, e.g.
     // when leaving the map
@@ -264,6 +370,36 @@ void Model::processEvent(const event::Event& ev)
                 {
                     playSfx(proj->sfxImpact, ev.sectorId, d.pos);
                 }
+                if (proj && playSounds && shouldDrawRealtime(*renderer))
+                {
+                    const float speed = glm::length(d.vel);
+                    auto hit = createImpact(d.hitEntity,
+                                            toGlobalPos(ev.sectorId, d.pos),
+                                            speed > 0.0f ? d.vel / speed
+                                                         : vec2(0.0f, 1.0f));
+                    hit.size = proj->impactSize;
+                    hit.colorABGR = proj->impactColor;
+                    impactFx.projectile(hit,
+                                        hit.size * renderer->getWorldZoom()
+                                            / 4.0f,
+                                        effects);
+                }
+            }
+            else if constexpr (std::is_same_v<T, event::ShipWrecked>)
+            {
+                if (playSounds)
+                {
+                    startShipExplosion(d.entity, ev.time);
+                }
+            }
+            else if constexpr (std::is_same_v<T, event::BeamHitStart>)
+            {
+                beamTargets[{ev.sectorId, d.handle.idx, d.handle.gen}] =
+                    d.hitEntity;
+            }
+            else if constexpr (std::is_same_v<T, event::BeamHitStop>)
+            {
+                beamTargets.erase({ev.sectorId, d.handle.idx, d.handle.gen});
             }
             else if constexpr (std::is_same_v<T, event::Collision>)
             {
@@ -278,6 +414,23 @@ void Model::processEvent(const event::Event& ev)
                 if (turret && playSounds)
                 {
                     playSfx(turret->sfxFire, ev.sectorId, d.pos);
+                }
+                if (turret && playSounds && shouldDrawRealtime(*renderer))
+                {
+                    const auto& muzzle = turret->muzzle;
+                    const float delay = float(rendertime - ev.time) * 1e-6f;
+                    muzzleFire.fire({.pos = toGlobalPos(ev.sectorId, d.pos)
+                                            + glm::dvec2(d.vel * delay),
+                                     .dir = d.dir,
+                                     .vel = d.vel,
+                                     .fireColorABGR = muzzle.fireColor,
+                                     .fireWidth = muzzle.fireWidth,
+                                     .fireLength = muzzle.fireLength,
+                                     .smokeColorABGR = muzzle.smokeColor,
+                                     .smokeSize = muzzle.smokeSize},
+                                    muzzle.fireLength * renderer->getWorldZoom()
+                                        / 20.0f,
+                                    effects);
                 }
             }
             else if constexpr (std::is_same_v<T, event::BeamStart>)
@@ -702,12 +855,16 @@ void Model::updateCamera()
 
 void Model::modelLoopGame(float dt)
 {
+    // The server removes the entities, here it is only for the look of wrecks
+    clientRegistry.getRegistry().view<ecs::Lifetime>().each(
+        [dt](ecs::Lifetime& lifetime) { lifetime.lifetime -= dt; });
     updateAudioCamera();
     if (timeSyncData.synced)
     {
         eventQueue.popUntil(rendertime,
                             [this](const event::Event& ev)
                             { processEvent(ev); });
+        updateShipExplosions();
         updateBeamSounds();
         updateThrusterSounds();
         DO_PERIODIC_U_EXTNOW(lastPoolCleanup,
@@ -717,6 +874,7 @@ void Model::modelLoopGame(float dt)
     }
 
     updateCamera();
+    updateCrosshair(dt);
 
     DO_PERIODIC_U_EXTNOW(lastFastCliServ,
                          intFastCliServ,
@@ -735,10 +893,9 @@ void Model::modelLoopGame(float dt)
     }
 
     DO_PERIODIC_U_EXTNOW(lastReqAllComponents,
-                         1000000,
+                         250000,
                          frametime,
-                         [this]()
-                         { reqAllComponents(clientInfo.activeEntity); });
+                         [this]() { syncShownEntities(); });
 }
 
 void Model::parseCommandData(const net::CmdQueueData& cmdData)
@@ -1024,6 +1181,13 @@ void Model::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
             }
             break;
         }
+        case prot::cmd::CONTROL_RELEASED:
+        {
+            uint8_t releaseId;
+            cmddes.value1b(releaseId);
+            thirdPersonControl.release(releaseId);
+            break;
+        }
         case prot::cmd::ACTIVE_SECTOR_UPDATE:
         {
             if ((flags & CMD_FLAG_RESP) == 0)
@@ -1178,6 +1342,7 @@ void Model::drawMap(gfx::RenderEngine& renderer)
     {
         drawRealtime(renderer, bounds);
     }
+    drawSelection(renderer);
 
     // world.drawStrategicMap(renderer, viewRect, zoom);
 }
@@ -1188,21 +1353,252 @@ void Model::drawThirdPerson(gfx::RenderEngine& renderer)
     std::vector<RealtimeDrawBounds> bounds;
     createDrawBounds(bounds, true);
     drawRealtime(renderer, bounds);
+    drawSelection(renderer);
+    if (crosshair.isActive())
+    {
+        const double size = world.getWorldShape().sectorSize;
+        const glm::dvec2 origin(renderer.getSectorOffsetX() * size,
+                                renderer.getSectorOffsetY() * size);
+        renderer.drawCrosshair(
+            vec2(crosshair.getPos() - origin), crosshair.getLock(), 0xe0ffe8b0);
+    }
 }
 
+void Model::updateCrosshair(float dt)
+{
+    auto& reg = clientRegistry.getRegistry();
+    const auto ship = clientRegistry.getEntity(clientInfo.activeEntity, false);
+    const auto* trHist =
+        reg.valid(ship) ? reg.try_get<TransformHist>(ship) : nullptr;
+    if (!aimStick || !trHist || ecs::wreck::isWreck(reg, ship)
+        || renderer->getViewMode() != gfx::GameViewMode::ThirdPerson)
+    {
+        crosshair.reset();
+        return;
+    }
+    ClientTransform now;
+    if (!trHist->interpolate(rendertime, now, {.world = &world}))
+    {
+        return;
+    }
+    const auto shipPos = toGlobalPos(now.sectorId, now.tr.pos);
+    const double size = world.getWorldShape().sectorSize;
+    smath::Rect rect;
+    renderer->getViewportRect(rect);
+    const ui::Crosshair::View view{
+        .center = glm::dvec2(renderer->getSectorOffsetX(),
+                             renderer->getSectorOffsetY())
+                      * size
+                  + glm::dvec2(renderer->getWorldCameraPosition()),
+        .half = 0.5f * glm::abs(vec2(rect.z - rect.x, rect.w - rect.y))};
+
+    std::vector<ui::Crosshair::Target> targets;
+    if (crosshair.getConfig().autoAim)
+    {
+        const auto* ownFaction = reg.try_get<ecs::FactionId>(ship);
+        for (const auto entity :
+             reg.view<ecs::EntityId, TransformHist, ecs::Collider>())
+        {
+            const auto* hull = reg.try_get<ecs::Hull>(entity);
+            if (entity == ship
+                || (hull ? hull->hp <= 0.0f
+                         : !aimAtAsteroids
+                               || !reg.all_of<ecs::Asteroid>(entity)))
+            {
+                continue;
+            }
+            const auto* faction = reg.try_get<ecs::FactionId>(entity);
+            if (ownFaction && faction
+                && ownFaction->faction != GenericHandle::Invalid()
+                && ownFaction->faction == faction->faction)
+            {
+                continue;
+            }
+            const auto& hist = reg.get<TransformHist>(entity);
+            ClientTransform tr;
+            auto* collider = modManager->getColliderLib().getItem(
+                reg.get<ecs::Collider>(entity).colliderHandle);
+            if (!collider
+                || !hist.interpolate(rendertime, tr, {.world = &world}))
+            {
+                continue;
+            }
+            const auto pos = toGlobalPos(tr.sectorId, tr.tr.pos);
+            const auto dist = glm::abs(pos - view.center);
+            if (dist.x > view.half.x || dist.y > view.half.y)
+            {
+                continue;
+            }
+            targets.push_back({.id = reg.get<ecs::EntityId>(entity),
+                               .pos = pos,
+                               .vel = calcVelocity(hist, tr),
+                               .radius = collider->getSimpleMaxDist(),
+                               .preferred = hull != nullptr});
+        }
+    }
+    crosshair.update(shipPos,
+                     smath::rotateVec2(vec2(0.0f, 1.0f), now.tr.rot),
+                     *aimStick,
+                     view,
+                     targets,
+                     dt);
+
+    auto aim = crosshair.getPos();
+    if (const auto& target = crosshair.getTarget();
+        target && crosshair.getConfig().lead)
+    {
+        aim = ui::Crosshair::calcLead(shipPos,
+                                      calcVelocity(*trHist, now),
+                                      *target,
+                                      getProjectileSpeed(ship));
+    }
+    // Relative to the sector of the ship, as the turrets need it
+    thirdPersonControl.ptrPos =
+        vec2(aim - toGlobalPos(now.sectorId, vec2(0.0f, 0.0f)));
+}
+
+float Model::getProjectileSpeed(game_entity ship)
+{
+    auto& reg = clientRegistry.getRegistry();
+    const auto* hull = reg.try_get<ecs::Hull>(ship);
+    float sum = 0.0f;
+    int num = 0;
+    for (const auto& ref : hull ? hull->modules : std::vector<ecs::ModuleRef>())
+    {
+        const auto entity = clientRegistry.getEntity(ref.entityId, false);
+        const auto* module =
+            reg.valid(entity) ? reg.try_get<ecs::Module>(entity) : nullptr;
+        const auto* turret =
+            module ? getTurretData(module->moduleHandle) : nullptr;
+        const auto* data =
+            turret ? std::get_if<gobj::mdata::Turret::ProjectileData>(
+                         &turret->data)
+                   : nullptr;
+        if (data)
+        {
+            sum += data->exitSpeed;
+            ++num;
+        }
+    }
+    return num > 0 ? sum / float(num) : 0.0f;
+}
+
+bool Model::hoverCrosshairTarget()
+{
+    if (!crosshair.isActive())
+    {
+        return false;
+    }
+    const auto& target = crosshair.getTarget();
+    setHoveredEntity(target ? target->id : ecs::EntityId::Invalid());
+    return true;
+}
+
+void Model::drawSelection(gfx::RenderEngine& renderer)
+{
+    for (const auto& entityId : selectedEntities)
+    {
+        drawSelectionFrame(renderer, entityId, true);
+    }
+    if (hoveredEntity != ecs::EntityId::Invalid() && !isSelected(hoveredEntity))
+    {
+        drawSelectionFrame(renderer, hoveredEntity, false);
+    }
+}
+
+void Model::drawSelectionFrame(gfx::RenderEngine& renderer,
+                               ecs::EntityId entityId,
+                               bool selected)
+{
+    if (renderer.getViewMode() == gfx::GameViewMode::ThirdPerson
+        && entityId == clientInfo.activeEntity)
+    {
+        return;  // would always be around the own ship
+    }
+    auto& reg = clientRegistry.getRegistry();
+    const auto entity = clientRegistry.getEntity(entityId, false);
+    if (!reg.valid(entity))
+    {
+        return;
+    }
+    const auto* trHist = reg.try_get<TransformHist>(entity);
+    const auto* hull = reg.try_get<ecs::Hull>(entity);
+    const auto* mapIcon = reg.try_get<ecs::MapIcon>(entity);
+    if (!trHist || !hull || !mapIcon)
+    {
+        return;
+    }
+    const bool realtime = shouldDrawRealtime(renderer);
+    ClientTransform clitr;
+    if (!trHist->interpolate(rendertime, clitr, {.world = &world})
+        && (realtime
+            || !trHist->interpolate(
+                rendertime, clitr, {.world = &world}, true)))
+    {
+        return;
+    }
+    const auto* icon = modManager->getMapIconLib().getItem(
+        gobj::MapIconHandle(mapIcon->mapIconHandle));
+    if (!icon)
+    {
+        return;
+    }
+
+    // Square which does not change when the ship turns
+    float size = std::max(icon->size.x, icon->size.y) / renderer.getWorldZoom();
+    if (realtime)
+    {
+        const auto* coll = reg.try_get<ecs::Collider>(entity);
+        auto* collider =
+            coll ? modManager->getColliderLib().getItem(coll->colliderHandle)
+                 : nullptr;
+        if (!collider)
+        {
+            return;
+        }
+        size = 2.0f * collider->getSimpleMaxDist();
+    }
+
+    const auto* hullData =
+        modManager->getHullLib().getItem(gobj::HullHandle(hull->hullHandle));
+    const auto part = [](float value, float max)
+    { return max > 0.0f ? std::clamp(value / max, 0.0f, 1.0f) : 0.0f; };
+    const auto* faction = reg.try_get<ecs::FactionId>(entity);
+    const mod::MappedTexture* texture =
+        modManager->getResourceMap().getMappedTexture(
+            *(mod::MappedTextureHandle*)&icon->texHandle);
+    renderer.drawSelectionFrame(
+        {.pos = world.getWorldPosSectorOffset(clitr.sectorId,
+                                              renderer.getSectorOffsetX(),
+                                              renderer.getSectorOffsetY())
+                + clitr.tr.pos,
+         .size = vec2(size, size),
+         .colorABGR = factionColTest(faction ? faction->faction
+                                             : GenericHandle::Invalid()),
+         .selected = selected,
+         .hull = hullData ? part(hull->hp, hullData->hullpoints) : 1.0f,
+         .shield = hullData && hullData->shieldpoints > 0.0f
+                       ? part(hull->shield, hullData->shieldpoints)
+                       : -1.0f,
+         .icon = texture ? texture->texHandle : gfx::TextureHandle::Invalid()});
+}
 
 void Model::drawMapIcons(gfx::RenderEngine& renderer,
                          const vector<RealtimeDrawBounds>& drawBounds)
 {
     float zoom = renderer.getWorldZoom();
     auto& reg = clientRegistry.getRegistry();
-    reg.view<ecs::EntityId, TransformHist, ecs::MapIcon, ecs::FactionId>().each(
+    reg.view<ecs::EntityId, TransformHist, ecs::MapIcon>().each(
         [this, &renderer, &reg, &drawBounds, zoom](game_entity entity,
                                                    ecs::EntityId entityId,
                                                    TransformHist& tr,
-                                                   ecs::MapIcon& mapIcon,
-                                                   ecs::FactionId& factionId)
+                                                   ecs::MapIcon& mapIcon)
         {
+            const auto* faction = reg.try_get<ecs::FactionId>(entity);
+            if (!faction && !ecs::wreck::isWreck(reg, entity))
+            {
+                return;
+            }
             ClientTransform clitr;
             if (!tr.interpolate(rendertime, clitr, {.world = &world})
                 && !tr.interpolate(rendertime, clitr, {.world = &world}, true))
@@ -1245,16 +1641,8 @@ void Model::drawMapIcons(gfx::RenderEngine& renderer,
                             texHandle,
                             clitr.tr.rot,
                             gfx::RenderEngine::zIdxMapIconHull,
-                            factionColTest(factionId.faction));
-                        if (isSelected(entityId))
-                        {
-                            renderer.drawShapeRectangle(
-                                worldPos,
-                                glm::vec2((mapIconItem->size.x + 8.0f) / zoom,
-                                          (mapIconItem->size.y + 8.0f) / zoom),
-                                factionColTest(factionId.faction),
-                                1.0f / zoom);
-                        }
+                            faction ? factionColTest(faction->faction)
+                                    : 0xff606060);  // wreck
                     }
                 }
                 break;
@@ -1347,6 +1735,14 @@ void Model::reset()
     stopSfx();
     particles.clear();
     thrusterFire.clear();
+    effects.clear();
+    beamTargets.clear();
+    shipExplosions.clear();
+    crosshair.reset();
+    clearHoveredEntity();
+    clearClickedEntity();
+    thirdPersonControl = {};
+    wasThirdPerson = false;
     lastParticleTime = 0;
     cameraFollow.reset();
     for (uint32_t i = 0; i < world.getSectorCount(); ++i)
@@ -1422,27 +1818,39 @@ void Model::drawRealtimeShips(gfx::RenderEngine& renderer,
                                              renderer.getSectorOffsetX(),
                                              renderer.getSectorOffsetY())
                                          + trInt.pos;
+                    const auto* hullData = modManager->getHullLib().getItem(
+                        gobj::HullHandle(hull.hullHandle));
+                    const float damage =
+                        hullData && hullData->hullpoints > 0.0f
+                            ? std::clamp(1.0f - hull.hp / hullData->hullpoints,
+                                         0.0f,
+                                         1.0f)
+                            : 0.0f;
+                    float cold = -1.0f;
+                    if (ecs::wreck::isWreck(reg, entity))
+                    {
+                        // Cold after a part of its life
+                        constexpr float burning = 0.6f;
+                        const auto* life = reg.try_get<ecs::Lifetime>(entity);
+                        cold = life ? std::min(1.0f, life->getAge() / burning)
+                                    : 1.0f;
+                    }
                     drawModuleTextures(renderer,
                                        trInt,
                                        gfx::RenderEngine::zIdxShipHull,
                                        hull,
-                                       worldPos);
+                                       worldPos,
+                                       damage,
+                                       cold);
+                    const ShipLook look{.damage =
+                                            cold < 0.0f ? damage : 1.0f + cold,
+                                        .id = entityId.index};
                     drawTextures(renderer,
-                                 textures,
+                                 textures.texturesHandle,
                                  trInt.rot,
                                  gfx::RenderEngine::zIdxShipHull,
-                                 worldPos);
-
-                    if (renderer.getViewMode() == gfx::GameViewMode::Map
-                        && isSelected(entityId))
-                    {
-                        const float size = centerDist * 2.3f;
-                        const float zoom = renderer.getWorldZoom();
-                        renderer.drawShapeRectangle(worldPos,
-                                                    glm::vec2((size), (size)),
-                                                    0xa000ff00,
-                                                    1.0f / zoom);
-                    }
+                                 worldPos,
+                                 &look);
                     break;
                 }
             });
@@ -1649,10 +2057,14 @@ void Model::drawRealtimeThrusterFire(
         // First frame, or the ships were not drawn for some time
         particles.clear();
         thrusterFire.clear();
+        effects.clear();
+        effectsDt = 0.0f;
         return;
     }
     const float dt = float(elapsed) / float(TIM_1S);
     particles.update(dt);
+    effects.update(dt);
+    effectsDt = dt;
 
     // Fire is visible before the ship is, and it should already burn then
     constexpr float margin = 60.0f;
@@ -1693,9 +2105,10 @@ void Model::drawRealtimeThrusterFire(
     thrusterFire.endFrame();
 
     const double sectorSize = world.getWorldShape().sectorSize;
-    renderer.drawParticles(
-        particles.createInstances({renderer.getSectorOffsetX() * sectorSize,
-                                   renderer.getSectorOffsetY() * sectorSize}));
+    const glm::dvec2 origin(renderer.getSectorOffsetX() * sectorSize,
+                            renderer.getSectorOffsetY() * sectorSize);
+    renderer.drawParticles(particles.createInstances(origin));
+    renderer.drawEffects(effects.createInstances(origin));
 }
 
 void Model::updateThrusterFire(const ecs::Hull& hull,
@@ -1778,12 +2191,42 @@ void Model::drawRealtimeBeams(gfx::RenderEngine& renderer,
                                               beamD->width,
                                               hit,
                                               handle.idx);
+                            if (hit
+                                && beamD->damageType
+                                       != def::DamageType::Collector
+                                && beamD->damageType != def::DamageType::Repair)
+                            {
+                                drawBeamImpact(*beamD,
+                                               bound.sectorId,
+                                               handle,
+                                               pos1,
+                                               pos2,
+                                               renderer.getWorldZoom());
+                            }
                         }
                     }
                 }
                 return true;
             });
     }
+}
+
+void Model::drawBeamImpact(const gobj::Beam& beam,
+                           uint32_t sectorId,
+                           const GenericHandle32& handle,
+                           const vec2& start,
+                           const vec2& end,
+                           float zoom)
+{
+    const auto it = beamTargets.find({sectorId, handle.idx, handle.gen});
+    const auto target =
+        it != beamTargets.end() ? it->second : ecs::EntityId::Invalid();
+    const vec2 dir = (end - start) / std::max(glm::distance(start, end), 1e-3f);
+    auto hit = createImpact(target, toGlobalPos(sectorId, end), dir);
+    hit.size = std::sqrt(std::max(beam.width, 0.05f) / 0.7f);
+    // The color of the beam, but glowing
+    hit.colorABGR = beam.color | 0xff202020;
+    impactFx.beam(hit, effectsDt, hit.size * zoom / 4.0f, effects);
 }
 
 void Model::drawColliders(gfx::RenderEngine& renderer,
@@ -1983,7 +2426,9 @@ void Model::drawModuleTextures(gfx::RenderEngine& renderer,
                                const ecs::Transform& parentTransform,
                                const int8_t parentZ,
                                ecs::Hull& hull,
-                               const glm::vec2& worldPos)
+                               const glm::vec2& worldPos,
+                               float damage,
+                               float cold)
 {
     auto& reg = clientRegistry.getRegistry();
     for (auto& modRef : hull.modules)
@@ -2028,11 +2473,16 @@ void Model::drawModuleTextures(gfx::RenderEngine& renderer,
                 }
                 const vec2 anchorFixedPos =
                     smath::rotateVec2(anchorFixed->pos, parentTransform.rot);
+                // Less visible than on the hull, modules have no own hp
+                const ShipLook look{.damage = cold < 0.0f ? 0.6f * damage
+                                                          : 1.0f + cold,
+                                    .id = modRef.entityId.index};
                 drawTextures(renderer,
-                             *moduleTextures,
+                             moduleTextures->texturesHandle,
                              parentTransform.rot + anchorFixed->rot + moduleRot,
                              moduleZ,
-                             worldPos + anchorFixedPos);
+                             worldPos + anchorFixedPos,
+                             &look);
             }
         }
     }
@@ -2085,11 +2535,13 @@ void Model::drawTextures(gfx::RenderEngine& renderer,
                          gobj::TexturesHandle texHandle,
                          float rot,
                          const int8_t parentZ,
-                         const glm::vec2& worldPos)
+                         const glm::vec2& worldPos,
+                         const ShipLook* shipLook)
 {
     auto* texturesItem = modManager->getTexturesLib().getItem(texHandle);
     if (texturesItem)
     {
+        uint32_t idx = 0;
         for (const auto& texture : texturesItem->textures)
         {
             mod::MappedTextureHandle mTexHandle =
@@ -2106,6 +2558,22 @@ void Model::drawTextures(gfx::RenderEngine& renderer,
             // ModdingTools::drawTextures.
             vec2 texOffset = smath::rotateVec2(
                 vec2(texture.bounds.x, texture.bounds.y), rot);
+            if (shipLook)
+            {
+                // Golden ratio, so consecutive numbers are very different
+                const float seed = glm::fract(
+                    0.618034f * float((shipLook->id * 7 + idx++) % 1000));
+                renderer.queueShipTexRect(worldPos + texOffset,
+                                          {texture.bounds.z, texture.bounds.w},
+                                          texHandleGFX,
+                                          rot - texture.rot,
+                                          parentZ + texture.zOffset,
+                                          texture.tileOffset,
+                                          texture.tileCount,
+                                          shipLook->damage,
+                                          seed);
+                continue;
+            }
             renderer.queueTexRect(
                 worldPos + texOffset,
                 glm::vec2(texture.bounds.z, texture.bounds.w),
@@ -2387,6 +2855,18 @@ Model::clickEntityAtWorldPos(gfx::RenderEngine& renderer,
                              const def::SectorCoords& sectorCoords)
 {
     selectedEntities.clear();
+    const auto entityId = findEntityAt(renderer, sectorCoords);
+    if (entityId != ecs::EntityId::Invalid())
+    {
+        clickedEntity = entityId;
+        selectedEntities.push_back(entityId);
+    }
+    return entityId;
+}
+
+ecs::EntityId Model::findEntityAt(gfx::RenderEngine& renderer,
+                                  const def::SectorCoords& sectorCoords)
+{
     auto& reg = clientRegistry.getRegistry();
     for (const auto entity : reg.view<TransformHist,
                                       ecs::EntityId,
@@ -2396,12 +2876,44 @@ Model::clickEntityAtWorldPos(gfx::RenderEngine& renderer,
         ClientTransform clitr;
         if (hitTestEntity(renderer, entity, sectorCoords, clitr))
         {
-            clickedEntity = reg.get<ecs::EntityId>(entity);
-            selectedEntities.push_back(clickedEntity);
-            return clickedEntity;
+            return reg.get<ecs::EntityId>(entity);
         }
     }
     return ecs::EntityId::Invalid();
+}
+
+void Model::updateHover(gfx::RenderEngine& renderer,
+                        const def::SectorCoords& sectorCoords)
+{
+    setHoveredEntity(findEntityAt(renderer, sectorCoords));
+}
+
+void Model::setHoveredEntity(ecs::EntityId entityId)
+{
+    const auto last = hoveredEntity;
+    hoveredEntity = entityId;
+    if (hoveredEntity != last && hoveredEntity != ecs::EntityId::Invalid())
+    {
+        // Do not show old values until the next synchronisation
+        reqAllComponents(hoveredEntity);
+    }
+}
+
+void Model::syncShownEntities()
+{
+    reqAllComponents(clientInfo.activeEntity);
+    if (hoveredEntity != ecs::EntityId::Invalid())
+    {
+        reqAllComponents(hoveredEntity);
+    }
+    // Only some of them each time, hundreds of ships can be selected
+    constexpr size_t kMaxSelected = 8;
+    const size_t num = std::min(kMaxSelected, selectedEntities.size());
+    for (size_t i = 0; i < num; ++i)
+    {
+        syncIdx = (syncIdx + 1) % selectedEntities.size();
+        reqAllComponents(selectedEntities[syncIdx]);
+    }
 }
 
 std::optional<InteractTarget>
@@ -2467,6 +2979,30 @@ Model::pickInteractTarget(gfx::RenderEngine& renderer,
     return target;
 }
 
+bool Model::canBeAttacked(game_entity target)
+{
+    auto& reg = clientRegistry.getRegistry();
+    const auto* hull = reg.try_get<ecs::Hull>(target);
+    if (!hull || hull->hp <= 0.0f)
+    {
+        return false;
+    }
+    const auto* faction = reg.try_get<ecs::FactionId>(target);
+    if (!faction || faction->faction == GenericHandle::Invalid())
+    {
+        return true;
+    }
+    return std::ranges::any_of(
+        selectedEntities,
+        [&](const ecs::EntityId& id)
+        {
+            const auto ship = clientRegistry.getEntity(id, false);
+            const auto* own =
+                reg.valid(ship) ? reg.try_get<ecs::FactionId>(ship) : nullptr;
+            return !own || own->faction != faction->faction;
+        });
+}
+
 vector<ui::InteractEntry>
 Model::buildInteractMenu(const InteractTarget& target)
 {
@@ -2490,8 +3026,32 @@ Model::buildInteractMenu(const InteractTarget& target)
             auto& reg = clientRegistry.getRegistry();
             const auto entity =
                 clientRegistry.getEntity(target.entityId, false);
-            if (!reg.valid(entity)
-                || !reg.all_of<ecs::tag::Selectable>(entity))
+            if (!reg.valid(entity))
+            {
+                break;
+            }
+            if (hasSelection && reg.all_of<TransformHist>(entity))
+            {
+                const auto add = [&](const string& label, uint16_t command)
+                {
+                    for (const bool queue : {false, true})
+                    {
+                        entries.push_back(
+                            {.label = "[" + label + (queue ? ".queue]" : "]"),
+                             .action =
+                                 [this, command, queue, id = target.entityId]()
+                             {
+                                 selectedEntitiesTargetCmd(command, id, queue);
+                             }});
+                    }
+                };
+                if (canBeAttacked(entity))
+                {
+                    add("interact.attack", prot::cmd::SEL_CMD_ATTACK);
+                }
+                add("interact.follow", prot::cmd::SEL_CMD_FOLLOW);
+            }
+            if (!reg.all_of<ecs::tag::Selectable>(entity))
             {
                 break;
             }
@@ -2515,8 +3075,21 @@ Model::buildInteractMenu(const InteractTarget& target)
             break;
         }
         case InteractTarget::Type::Item:
-            // todo: item commands (e.g. collect), needs a server command
+        {
+            if (hasSelection)
+            {
+                const uint32_t sectorId =
+                    world.sectorCoordsToId(target.coords.pos);
+                const auto collect =
+                    [this, sectorId, item = target.poolHandle](bool queue)
+                { selectedEntitiesCollectCmd(sectorId, item, queue); };
+                entries.push_back({.label = "[interact.collect]",
+                                   .action = [collect]() { collect(false); }});
+                entries.push_back({.label = "[interact.collect.queue]",
+                                   .action = [collect]() { collect(true); }});
+            }
             break;
+        }
     }
     return entries;
 }
@@ -2607,6 +3180,55 @@ void Model::selectedEntitiesMoveCmd(def::SectorCoords& sectorCoords, bool queue)
     mcomp.execute(sendQueue);
 }
 
+void Model::selectedEntitiesCollectCmd(uint32_t sectorId,
+                                       const GenericHandle32& item,
+                                       bool queue)
+{
+    prot::MsgComposer mcomp(net::SendType::TCP, nullptr);
+    for (const auto& entityId : selectedEntities)
+    {
+        mcomp.startCommand(prot::cmd::SEL_CMD_COLLECT, 0);
+        mcomp.ser->object(entityId);
+        mcomp.ser->value4b(sectorId);
+        mcomp.ser->object(item);
+        const prot::cmd::MoveToFlags flags{.queue = queue};
+        mcomp.ser->value1b(*((const uint8_t*)&flags));
+        if (mcomp.ser->adapter().currentWritePos()
+            > prot::kMaxSerializedChunkBytes - 64)
+        {
+            mcomp.execute(sendQueue);
+            mcomp.resetData();
+        }
+    }
+    mcomp.execute(sendQueue);
+}
+
+void Model::selectedEntitiesTargetCmd(uint16_t command,
+                                      const ecs::EntityId& target,
+                                      bool queue)
+{
+    prot::MsgComposer mcomp(net::SendType::TCP, nullptr);
+    for (const auto& entityId : selectedEntities)
+    {
+        if (entityId == target)
+        {
+            continue;
+        }
+        mcomp.startCommand(command, 0);
+        mcomp.ser->object(entityId);
+        mcomp.ser->object(target);
+        const prot::cmd::MoveToFlags flags{.queue = queue};
+        mcomp.ser->value1b(*((const uint8_t*)&flags));
+        if (mcomp.ser->adapter().currentWritePos()
+            > prot::kMaxSerializedChunkBytes - 64)
+        {
+            mcomp.execute(sendQueue);
+            mcomp.resetData();
+        }
+    }
+    mcomp.execute(sendQueue);
+}
+
 void Model::handleActiveEntitySwitched(
     bitsery::Deserializer<InputAdapter>& cmddes,
     size_t dataEndPos)
@@ -2671,12 +3293,22 @@ void Model::fastClientToServerUpdate()
 {
     prot::MsgComposer mcomp(net::SendType::TCP, nullptr);
 
-    if (renderer->getViewMode() == gfx::GameViewMode::ThirdPerson)
+    // One more time after the view was left. Otherwise the ship would use the
+    // last thrust forever.
+    const bool isThirdPerson =
+        renderer->getViewMode() == gfx::GameViewMode::ThirdPerson;
+    if (isThirdPerson || wasThirdPerson)
     {
         mcomp.startCommand(prot::cmd::THIRD_PERSON_CTRL, 0);
         mcomp.ser->object(thirdPersonControl);
         mcomp.finishCommand();
+        if (!isThirdPerson)
+        {
+            // Tasks given in the map continue when the view is opened again
+            thirdPersonControl.flags = 0;
+        }
     }
+    wasThirdPerson = isThirdPerson;
     mcomp.startCommand(prot::cmd::CLIENT_VIEW_RECT, 0);
     mcomp.ser->object(clientInfo.clientViewRect);
     mcomp.execute(sendQueue);
@@ -2691,6 +3323,174 @@ void Model::setupDataModelConnecting()
         connectingConstructor.Bind("info", &connectingData.info);
     }
     rmlModelConnecting = connectingConstructor.GetModelHandle();
+}
+
+void Model::startShipExplosion(ecs::EntityId entityId, long time)
+{
+    auto& reg = clientRegistry.getRegistry();
+    const auto entity = clientRegistry.getEntity(entityId, false);
+    ShipExplosion ship{.entity = entityId};
+    if (!reg.valid(entity) || !updateShipExplosion(ship))
+    {
+        return;
+    }
+    const auto* coll = reg.try_get<ecs::Collider>(entity);
+    auto* collider =
+        coll ? modManager->getColliderLib().getItem(coll->colliderHandle)
+             : nullptr;
+    if (!collider)
+    {
+        return;
+    }
+    const auto random = [this](float min, float max)
+    { return std::uniform_real_distribution<float>(min, max)(rng); };
+    const float radius = collider->getSimpleMaxDist();
+    const auto randomPos = [&]()
+    {
+        for (int i = 0; i < 20; ++i)
+        {
+            const vec2 pos(random(-radius, radius), random(-radius, radius));
+            if (coll->isPointInsideWorld(pos,
+                                         ecs::Transform::ZERO(),
+                                         1.0f,
+                                         0.0f,
+                                         &modManager->getColliderLib()))
+            {
+                return pos;
+            }
+        }
+        return vec2(0.0f, 0.0f);
+    };
+
+    // Larger ships need longer to break apart. The last one is the largest.
+    const int num = std::clamp(int(3.0f + 0.22f * radius), 4, 16);
+    const float duration = std::clamp(0.5f + 0.05f * radius, 0.8f, 4.0f);
+    for (int i = 0; i < num; ++i)
+    {
+        const float delay =
+            i == 0 ? 0.0f
+                   : duration * (float(i) + random(-0.4f, 0.4f)) / float(num);
+        ship.blasts.push_back({.time = time + long(delay * float(TIM_1S)),
+                               .pos = randomPos(),
+                               .size = radius * random(0.45f, 0.85f)});
+    }
+    ship.blasts.push_back({.time = time + long(duration * float(TIM_1S)),
+                           .pos = vec2(0.0f, 0.0f),
+                           .size = 1.6f * radius});
+    shipExplosions.push_back(std::move(ship));
+}
+
+bool Model::updateShipExplosion(ShipExplosion& ship)
+{
+    auto& reg = clientRegistry.getRegistry();
+    const auto entity = clientRegistry.getEntity(ship.entity, false);
+    const auto* trHist =
+        reg.valid(entity) ? reg.try_get<TransformHist>(entity) : nullptr;
+    ClientTransform now;
+    if (!trHist || !trHist->interpolate(rendertime, now, {.world = &world}))
+    {
+        return false;
+    }
+    ship.pos = toGlobalPos(now.sectorId, now.tr.pos);
+    ship.rot = now.tr.rot;
+    ship.vel = calcVelocity(*trHist, now);
+    return true;
+}
+
+void Model::updateShipExplosions()
+{
+    for (auto& ship : shipExplosions)
+    {
+        // If it fails: continue at the last known position
+        updateShipExplosion(ship);
+        std::erase_if(ship.blasts,
+                      [&](const ShipExplosion::Blast& blast)
+                      {
+                          if (rendertime < blast.time)
+                          {
+                              return false;
+                          }
+                          // Not all at once after a jump of the render time
+                          if (rendertime - blast.time < TIM_1S / 4)
+                          {
+                              explode(ship.pos
+                                          + glm::dvec2(smath::rotateVec2(
+                                              blast.pos, ship.rot)),
+                                      ship.vel,
+                                      blast.size);
+                          }
+                          return true;
+                      });
+    }
+    std::erase_if(shipExplosions,
+                  [](const ShipExplosion& ship)
+                  { return ship.blasts.empty(); });
+}
+
+void Model::explode(const glm::dvec2& pos, const vec2& vel, float size)
+{
+    if (shouldDrawRealtime(*renderer))
+    {
+        impactFx.explosion(pos, vel, size, effects);
+    }
+
+    const auto& c = explosionSound;
+    std::vector<gobj::SfxHandle> sounds;
+    for (int i = 1;; ++i)
+    {
+        const auto sfx =
+            modManager->getSfxLib().getHandle(fmt::format("{}-{}", c.name, i));
+        if (!sfx.isValid())
+        {
+            break;
+        }
+        sounds.push_back(sfx);
+    }
+    if (sounds.empty())
+    {
+        return;
+    }
+    const size_t idx =
+        std::uniform_int_distribution<size_t>(0, sounds.size() - 1)(rng);
+    ptrHandle->audio->playSfx(
+        {.sfx = sounds[idx],
+         .volume = c.volume * std::min(1.0f, std::sqrt(size / c.fullSize))},
+        pos);
+}
+
+void Model::makeWreck(const event::ShipWrecked& ev)
+{
+    auto& reg = clientRegistry.getRegistry();
+    const auto entity = clientRegistry.getEntity(ev.entity, false);
+    std::erase(selectedEntities, ev.entity);
+    if (clickedEntity == ev.entity)
+    {
+        clearClickedEntity();
+    }
+    if (hoveredEntity == ev.entity)
+    {
+        clearHoveredEntity();
+    }
+    auto* hull = reg.valid(entity) ? reg.try_get<ecs::Hull>(entity) : nullptr;
+    if (!hull)
+    {
+        return;  // unknown ship, the server sends its state on request
+    }
+    hull->hp = 0.0f;
+    hull->shield = 0.0f;
+    for (const auto& module : hull->modules)
+    {
+        const auto moduleEntity =
+            clientRegistry.getEntity(module.entityId, false);
+        if (reg.valid(moduleEntity))
+        {
+            ecs::wreck::stripModule(reg, moduleEntity);
+        }
+    }
+    ecs::wreck::stripShip(reg, entity);
+    reg.emplace_or_replace<ecs::Lifetime>(
+        entity,
+        ecs::Lifetime{.lifetime = ev.duration, .duration = ev.duration});
 }
 
 void Model::handleDestroyEntity(bitsery::Deserializer<InputAdapter>& cmddes,
