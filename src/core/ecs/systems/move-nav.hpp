@@ -103,6 +103,33 @@ inline vec2 calcLegVel(const Leg& leg, const vec2& vel, const vec2& maxAcc)
     return spd * dir;
 }
 
+/**
+ * Ships shall fly forwards: speed in another direction than the front (+y) is
+ * only built up slowly, until the ship has turned. Existing speed in the
+ * wanted direction is kept.
+ */
+inline vec2 limitSlide(const vec2& want, const vec2& vel)
+{
+    constexpr float fullCos = 0.94f;   // 20 deg, no limit
+    constexpr float slideCos = 0.64f;  // 50 deg, only slideSpd
+    constexpr float slideSpd = 5.0f;   // [m/s]
+    const float spd = glm::length(want);
+    if (spd <= slideSpd)
+    {
+        return want;
+    }
+    const float cosFront = want.y / spd;
+    if (cosFront >= fullCos)
+    {
+        return want;
+    }
+    const float part =
+        std::max(0.0f, (cosFront - slideCos) / (fullCos - slideCos));
+    const float limit =
+        std::max(slideSpd + part * (spd - slideSpd), glm::dot(vel, want) / spd);
+    return want * std::min(1.0f, limit / spd);
+}
+
 /** True if the node was closer than posError at any time during the last dt */
 inline bool
 hasPassed(const vec2& toNode, const vec2& vel, float dt, float posError)

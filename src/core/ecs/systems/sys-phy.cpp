@@ -26,6 +26,7 @@ namespace ecs
 const float velMargin = nav::kVelMargin;
 const float haltVel = 1.0f;       // [m/s] slower: has stopped
 const float alignRotVel = 0.05f;  // [rad/s]
+constexpr uint32_t kRotatingQueryInterval = 8;  // [ticks]
 const float posDeadband = 0.1f;
 const float velDeadband = 0.04f;
 const float rotDeadband = 0.03f;
@@ -139,6 +140,10 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                         if (over.maxSpd > 0.0f && d_l_mag > 1e-2f)
                         {
                             v_des_l = over.maxSpd * toNode / d_l_mag;
+                            if (over.turn)
+                            {
+                                v_des_l = nav::limitSlide(v_des_l, v_vel_l);
+                            }
                         }
                     }
                     else if (!isAtTarget)
@@ -157,7 +162,8 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                             leg.nextStop = moveCtrl.nextStop;
                             toLocal(moveCtrl.spPos);
                         }
-                        v_des_l = nav::calcLegVel(leg, v_vel_l, maxAcc);
+                        v_des_l = nav::limitSlide(
+                            nav::calcLegVel(leg, v_vel_l, maxAcc), v_vel_l);
                     }
 
                     const bool inPosDeadzone = !moveCtrl.override
@@ -415,6 +421,7 @@ void sysPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
 {
     auto* reg = sector->getRegistry()->getRegistry();
     const float fastSpd = getSweepParams().cone;
+    const float horizon = getSweepParams().timeHorizon;
     // Rebuilt every frame, read by sysCollAvoid in the next one
     sector->fastBodies.clear();
     reg->view<EntityId,
@@ -424,13 +431,13 @@ void sysPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
               PhysicsBody,
               Broadphase>()
         .each(
-            [ptrHandle, dt, reg, sector, fastSpd](auto entity,
-                                                  auto& entityId,
-                                                  auto& sectorId,
-                                                  auto& transform,
-                                                  auto& transformCache,
-                                                  auto& physicsBody,
-                                                  auto& broadphase)
+            [ptrHandle, dt, reg, sector, fastSpd, horizon](auto entity,
+                                                           auto& entityId,
+                                                           auto& sectorId,
+                                                           auto& transform,
+                                                           auto& transformCache,
+                                                           auto& physicsBody,
+                                                           auto& broadphase)
             {
                 physicsBody.acc += -ptrHandle->linDrag * physicsBody.vel;
                 physicsBody.rotAcc +=
@@ -473,14 +480,25 @@ void sysPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                         sector->moveAabbProxy(broadphase.proxyId, newAabb);
                     }
                     broadphase.fatAABB = newAabb;
-                    sector->addBroadphaseQueryEntity(entity);
+                    // Everything which flies into an object that only rotates
+                    // is found by its own query. So this is only needed for two
+                    // objects which do not move, a short delay is fine.
+                    if (hasSignificantSpd
+                        || (ptrHandle->frameCnt + entityId.index)
+                                   % kRotatingQueryInterval
+                               == 0)
+                    {
+                        sector->addBroadphaseQueryEntity(entity);
+                    }
                     if (glm::dot(physicsBody.vel, physicsBody.vel)
                         > fastSpd * fastSpd)
                     {
-                        sector->fastBodies.push_back({.id = entityId,
-                                                      .entity = entity,
-                                                      .aabb = newAabb,
-                                                      .vel = physicsBody.vel});
+                        sector->fastBodies.push_back(
+                            {.id = entityId,
+                             .entity = entity,
+                             .aabb = newAabb,
+                             .path = newAabb.sweep(physicsBody.vel, horizon),
+                             .vel = physicsBody.vel});
                     }
                 }
 
@@ -999,6 +1017,7 @@ void sysAnchorFixedImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
             {
                 LG_W("AnchorFixed parent not found for entity {}", entityId);
                 sector->markEntityForDestruction(ptrHandle, entityId);
+                return;
             }
 
             if (parent->sectorId != sector->getId())

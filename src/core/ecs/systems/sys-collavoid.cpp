@@ -55,16 +55,10 @@ bool canCollide(const entt::registry& reg,
                   .enabled;
 }
 
-struct Candidate
-{
-    EntityId id;
-    con::AABB aabb;
-    vec2 vel;
-};
-
 /**
  * Only looks at objects in the same sector. Ships close to a border do not see
  * the other side, this keeps the sector updates independent of each other.
+ * @return number of predictions, they are added to sector->collPredictions
  */
 static uint32_t predict(world::Sector* sector,
                         entt::entity entity,
@@ -73,73 +67,74 @@ static uint32_t predict(world::Sector* sector,
                         const vec2& vel,
                         const PtrHandle* ptrHandle)
 {
-    static thread_local vector<Candidate> candidates;
-    candidates.clear();
-    const SweepBoxes sweep = calculateSweep(aabb, vel, sweepParams);
     auto* reg = sector->getRegistry()->getRegistry();
+    auto& predictions = sector->collPredictions;
+    const size_t start = predictions.size();
+    const auto check = [&](const EntityId& otherId,
+                           entt::entity other,
+                           const con::AABB& otherAabb,
+                           const vec2& otherVel)
+    {
+        const auto t = con::AABB::timeToOverlap(
+            aabb, otherAabb, otherVel - vel, sweepParams.timeHorizon);
+        if (t
+            && (!reg->valid(other)
+                || canCollide(*reg, entity, other, ptrHandle)))
+        {
+            predictions.push_back({.entity = entity,
+                                   .self = entityId,
+                                   .other = otherId,
+                                   .time = *t,
+                                   .pos = aabb.center() + vel * *t});
+        }
+    };
+
+    const SweepBoxes sweep = calculateSweep(aabb, vel, sweepParams);
     for (int i = 0; i < sweep.count; ++i)
     {
         sector->queryBroadphase(
             sweep.boxes[i],
-            [reg, entityId, entity, ptrHandle](const world::BpUserData& data)
+            [&](const world::BpUserData& data)
             {
-                if (data.type != world::BpUserType::Ecs)
+                if (data.type != world::BpUserType::Ecs
+                    || data.data.ent == entity)
                 {
                     return;
                 }
-                const auto ent = data.data.ent;
-                const auto* id = reg->try_get<EntityId>(ent);
-                const auto* bp = reg->try_get<Broadphase>(ent);
-                if (!id || !bp || *id == entityId
-                    || !canCollide(*reg, entity, ent, ptrHandle))
+                const auto other = data.data.ent;
+                const auto* id = reg->try_get<EntityId>(other);
+                const auto* bp = reg->try_get<Broadphase>(other);
+                if (!id || !bp)
                 {
                     return;
                 }
-                const auto* phy = reg->try_get<PhysicsBody>(ent);
-                candidates.push_back({.id = *id,
-                                      .aabb = bp->fatAABB,
-                                      .vel = phy ? phy->vel : vec2(0.0f)});
+                const auto* phy = reg->try_get<PhysicsBody>(other);
+                check(*id, other, bp->fatAABB, phy ? phy->vel : vec2(0.0f));
             });
     }
     // The sweep only covers others up to cone speed, test faster ones directly
+    const con::AABB path = aabb.sweep(vel, sweepParams.timeHorizon);
     for (const auto& fast : sector->fastBodies)
     {
-        if (fast.id != entityId)
+        if (fast.path.overlaps(path) && fast.id != entityId)
         {
-            candidates.push_back(
-                {.id = fast.id, .aabb = fast.aabb, .vel = fast.vel});
+            check(fast.id, fast.entity, fast.aabb, fast.vel);
         }
     }
 
-    std::sort(candidates.begin(),
-              candidates.end(),
-              [](const Candidate& a, const Candidate& b)
-              { return a.id.index < b.id.index; });
-    EntityId last = EntityId::Invalid();
-    bool first = true;
-    uint32_t num = 0;
-    for (const auto& cand : candidates)
-    {
-        if (!first && cand.id == last)
-        {
-            continue;
-        }
-        first = false;
-        last = cand.id;
-        const auto t = con::AABB::timeToOverlap(
-            aabb, cand.aabb, cand.vel - vel, sweepParams.timeHorizon);
-        if (t)
-        {
-            ++num;
-            sector->collPredictions.push_back(
-                {.entity = entity,
-                 .self = entityId,
-                 .other = cand.id,
-                 .time = *t,
-                 .pos = aabb.center() + vel * *t});
-        }
-    }
-    return num;
+    // Found more than once if it is in multiple boxes
+    const auto begin = predictions.begin() + ptrdiff_t(start);
+    std::sort(begin,
+              predictions.end(),
+              [](const world::CollPrediction& a, const world::CollPrediction& b)
+              { return a.other.index < b.other.index; });
+    predictions.erase(std::unique(begin,
+                                  predictions.end(),
+                                  [](const world::CollPrediction& a,
+                                     const world::CollPrediction& b)
+                                  { return a.other == b.other; }),
+                      predictions.end());
+    return uint32_t(predictions.size() - start);
 }
 
 void sysCollAvoidImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)

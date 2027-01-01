@@ -57,6 +57,7 @@ struct FastBody
     ecs::EntityId id;
     entt::entity entity;  // may be gone in the next frame
     con::AABB aabb;
+    con::AABB path;  // covers the movement within the time horizon
     vec2 vel;
 };
 

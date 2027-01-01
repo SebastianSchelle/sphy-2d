@@ -129,14 +129,18 @@ static void findObstacles(const SafetyArgs& args,
         });
     for (const auto& fast : args.sector->fastBodies)
     {
-        if (fast.id != entityId)
+        if (fast.id == entityId)
         {
-            const auto* id = args.reg->valid(fast.entity)
-                                 ? args.reg->try_get<EntityId>(fast.entity)
-                                 : nullptr;
-            add(id && *id == fast.id ? fast.entity : entt::null,
-                fast.aabb,
-                fast.vel);
+            continue;
+        }
+        const auto* id = args.reg->valid(fast.entity)
+                             ? args.reg->try_get<EntityId>(fast.entity)
+                             : nullptr;
+        const bool exists = id && *id == fast.id;
+        if (!exists
+            || canCollide(*args.reg, args.entity, fast.entity, args.ptrHandle))
+        {
+            add(exists ? fast.entity : entt::null, fast.aabb, fast.vel);
         }
     }
 
@@ -157,29 +161,31 @@ static void findObstacles(const SafetyArgs& args,
 
 /**
  * Distance at which the ship has to stop, because something is in the way at
- * the target itself. 0 if the target is free.
+ * the target itself when it arrives. 0 if the target is free.
  */
-static float calcBlockedRadius(const con::AABB& self,
-                               const vec2& pos,
-                               const vec2& target,
+static float calcBlockedRadius(const avoid::Ship& ship,
                                const std::vector<avoid::Obstacle>& obstacles)
 {
-    constexpr float maxSpd = 2.0f;  // others will soon be gone
     const auto halfDiag = [](const con::AABB& box)
     { return 0.5f * glm::length(box.upper - box.lower); };
-    const float selfRadius = halfDiag(self) + avoidParams.safetyDist;
+    const float selfRadius = halfDiag(ship.aabb) + avoidParams.safetyDist;
+    const float arrival = glm::distance(ship.target, ship.pos)
+                          / std::max(glm::length(ship.vel), 20.0f);
+    if (arrival > avoidParams.horizon)
+    {
+        return 0.0f;
+    }
     float radius = 0.0f;
-    con::AABB atTarget{.lower = self.lower + target - pos,
-                       .upper = self.upper + target - pos};
+    con::AABB atTarget = ship.aabb.move(ship.target - ship.pos);
     atTarget.fatten(avoidParams.safetyDist);
     for (const auto& obst : obstacles)
     {
-        if (atTarget.overlaps(obst.aabb)
-            && glm::dot(obst.vel, obst.vel) < maxSpd * maxSpd)
+        const con::AABB then = obst.aabb.move(obst.vel * arrival);
+        if (atTarget.overlaps(then))
         {
             radius = std::max(radius,
-                              selfRadius + halfDiag(obst.aabb)
-                                  + glm::distance(target, obst.aabb.center()));
+                              selfRadius + halfDiag(then)
+                                  + glm::distance(ship.target, then.center()));
         }
     }
     return radius;
@@ -214,19 +220,19 @@ static void avoidCollisions(const SafetyArgs& args)
         + moveCtrl.spPos.sectorPos;
     static thread_local std::vector<avoid::Obstacle> obstacles;
     findObstacles(args, ship, obstacles);
-    moveCtrl.blockedRadius =
-        calcBlockedRadius(ship.aabb, ship.pos, ship.target, obstacles);
+    moveCtrl.blockedRadius = calcBlockedRadius(ship, obstacles);
     ship.targetRadius = moveCtrl.blockedRadius;
 
     const bool emergency = (active && moveCtrl.override->emergency)
                            || avoid::isEmergency(ship, obstacles, avoidParams);
+    avoid::Running last{.active = active, .emergency = emergency};
+    if (active)
+    {
+        last.steer = moveCtrl.override->turn;
+        last.side = moveCtrl.override->side;
+    }
     const auto maneuver =
-        avoid::chooseManeuver(ship,
-                              obstacles,
-                              avoidParams,
-                              active,
-                              emergency,
-                              active ? moveCtrl.override->side : int8_t(0));
+        avoid::chooseManeuver(ship, obstacles, avoidParams, last);
     collAvoid.canEvade = maneuver.safe;
     if (maneuver.type == avoid::Maneuver::Type::Direct)
     {

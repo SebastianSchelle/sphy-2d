@@ -77,19 +77,10 @@ struct Path
     {
         return end[kAccParts];
     }
-
-    vec2 at(float t) const
-    {
-        vec2 pos(0.0f);
-        float start = 0.0f;
-        for (int i = 0; i < Path::kParts && t > start; ++i)
-        {
-            pos += vel[i] * (std::min(t, end[i]) - start);
-            start = end[i];
-        }
-        return pos;
-    }
 };
+
+/** Direction to the front, up to which ships strafe instead of turning */
+constexpr float kSlideCos = 0.97f;  // 14 deg
 
 inline float calcTurnTime(float angle, const Ship& ship)
 {
@@ -144,23 +135,44 @@ inline Path calcPath(const Ship& ship, const vec2& vel, bool steer)
     return path;
 }
 
-/** Time of the first contact, tMax if there is none until then */
+/**
+ * Time of the first contact, tMax if there is none until then
+ * @param margin  around the ship, included in self
+ * @param minTime  earlier contacts are not interesting, their time is not exact
+ */
 inline float calcHitTime(const con::AABB& self,
+                         float margin,
                          const vec2& pos,
                          const Path& path,
                          const std::vector<Obstacle>& obstacles,
                          float tMax,
-                         bool skipGiveWay = false)
+                         bool skipGiveWay = false,
+                         float minTime = -1.0f)
 {
     for (const auto& obst : obstacles)
     {
+        if (tMax < minTime)
+        {
+            return tMax;
+        }
         if (skipGiveWay && obst.givesWay)
         {
             continue;
         }
         float start = 0.0f;
         vec2 selfPos(0.0f);
+        // Already too close: everything which moves away is fine, as long as
+        // the ship itself does not hit it before
         const bool inside = self.overlaps(obst.aabb);
+        con::AABB box = self;
+        if (inside)
+        {
+            box.fatten(-margin);
+            if (box.overlaps(obst.aabb))
+            {
+                box = {.lower = vec2(1e9f), .upper = vec2(1e9f)};
+            }
+        }
         for (int i = 0; i < Path::kParts && start < tMax; ++i)
         {
             const float end = std::min(path.end[i], tMax);
@@ -169,24 +181,15 @@ inline float calcHitTime(const con::AABB& self,
                 continue;
             }
             const vec2 relVel = obst.vel - path.vel[i];
-            if (inside)
+            if (inside && end >= tMax
+                && glm::dot(relVel, pos - obst.aabb.center()) > 0.0f)
             {
-                // Already too close: everything which moves away is fine
-                const vec2 away = pos - obst.aabb.center();
-                if (i == Path::kParts - 1 || path.end[i] >= tMax)
-                {
-                    if (glm::dot(relVel, away) > 0.0f)
-                    {
-                        tMax = 0.0f;
-                    }
-                    break;
-                }
-                start = end;
-                continue;
+                // Would stay too close
+                tMax = 0.0f;
+                break;
             }
             const vec2 offset = selfPos - obst.vel * start;
-            const con::AABB moved{.lower = self.lower + offset,
-                                  .upper = self.upper + offset};
+            const con::AABB moved = box.move(offset);
             if (const auto t = con::AABB::timeToOverlap(
                     moved, obst.aabb, relVel, end - start))
             {
@@ -238,17 +241,19 @@ inline bool isEmergency(const Ship& ship,
                        });
 }
 
-/**
- * @param emergency  do not rely on others which have to give way
- * @param lastSide  side of the running maneuver, 0: none
- * @param active    a maneuver is running, so it is stopped a bit later
- */
+/** The running maneuver, changes of it are avoided */
+struct Running
+{
+    bool active = false;     // it is stopped a bit later
+    bool emergency = false;  // do not rely on others which have to give way
+    bool steer = false;
+    int8_t side = 0;
+};
+
 inline Maneuver chooseManeuver(const Ship& ship,
                                const std::vector<Obstacle>& obstacles,
                                const Params& params,
-                               bool active,
-                               bool emergency,
-                               int8_t lastSide)
+                               const Running& last)
 {
     const float halfX = 0.5f * (ship.aabb.upper.x - ship.aabb.lower.x);
     const float halfY = 0.5f * (ship.aabb.upper.y - ship.aabb.lower.y);
@@ -273,16 +278,19 @@ inline Maneuver chooseManeuver(const Ship& ship,
         ship.maxSpd,
         std::max({curSpd, nav::accAlong(dirLocal, ship.maxAcc), 1.0f}));
 
+    float directHit = 0.0f;
     // Direct way, objects behind the target do not matter
     {
-        const Path path = calcPath(ship, dir * spd, false);
+        const bool turn = dirLocal.y < kSlideCos;
+        const Path path = calcPath(ship, dir * spd, turn);
         const float tEnd =
             std::max(0.0f, dist - ship.targetRadius) / spd + path.timeToVel();
         const float tMax = std::min(params.horizon, tEnd);
-        const auto box =
-            makeBox(false, params.safetyDist * (active ? 1.5f : 1.0f));
-        if (calcHitTime(box, ship.pos, path, obstacles, tMax, !emergency)
-            >= tMax)
+        const float margin = params.safetyDist * (last.active ? 1.5f : 1.0f);
+        const auto box = makeBox(false, margin);
+        directHit = calcHitTime(
+            box, margin, ship.pos, path, obstacles, tMax, !last.emergency);
+        if (directHit >= tMax)
         {
             return {};
         }
@@ -296,16 +304,40 @@ inline Maneuver chooseManeuver(const Ship& ship,
     Maneuver best;
     float bestCost = 1e9f;
     float bestHit = -1.0f;
+    const vec2 front(-ship.sinRot, ship.cosRot);
+    const float slideCost =
+        0.5f * std::clamp((directHit - 1.0f) / 1.5f, 0.0f, 1.0f);
     const auto test = [&](const vec2& vel, bool steer, int8_t side, float cost)
     {
+        if (last.active && steer != last.steer)
+        {
+            cost += 0.15f;
+        }
+        // Flying sideways looks odd, only if there is no time to turn
+        const float velSpd = glm::length(vel);
+        if (!steer && velSpd > 5.0f
+            && glm::dot(vel, front) < kSlideCos * velSpd)
+        {
+            cost += slideCost;
+        }
+        if (bestHit >= params.horizon && cost >= bestCost)
+        {
+            return;
+        }
         const Path path = calcPath(ship, vel, steer);
         cost += 0.2f * std::min(1.0f, path.timeToVel() / params.horizon);
         if (bestHit >= params.horizon && cost >= bestCost)
         {
             return;
         }
-        const float hit = calcHitTime(
-            boxes[steer], ship.pos, path, obstacles, params.horizon);
+        const float hit = calcHitTime(boxes[steer],
+                                      params.safetyDist,
+                                      ship.pos,
+                                      path,
+                                      obstacles,
+                                      params.horizon,
+                                      false,
+                                      bestHit);
         // The latest collision is the best choice if there is no way out
         if (hit < bestHit || (hit == bestHit && cost >= bestCost))
         {
@@ -314,7 +346,7 @@ inline Maneuver chooseManeuver(const Ship& ship,
         const float len = glm::length(vel);
         best = {.type =
                     len < 1e-3f ? Maneuver::Type::Brake : Maneuver::Type::Flyby,
-                .node = ship.pos + path.at(0.6f * params.horizon),
+                .node = ship.pos + vel * (0.6f * params.horizon),
                 .speed = len,
                 .steer = steer,
                 .side = side,
@@ -338,7 +370,7 @@ inline Maneuver chooseManeuver(const Ship& ship,
             {
                 // Ships which meet head-on have to choose the same side
                 cost += side < 0 ? 0.02f : 0.0f;
-                cost += lastSide != 0 && lastSide != side ? 0.15f : 0.0f;
+                cost += last.side != 0 && last.side != side ? 0.15f : 0.0f;
             }
             for (const float part : {1.0f, 0.5f})
             {

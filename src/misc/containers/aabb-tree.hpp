@@ -1,13 +1,15 @@
 #ifndef AABB_TREE_HPP
 #define AABB_TREE_HPP
 
-#include <array>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <glm/glm.hpp>
 #include <limits>
 #include <optional>
 #include <std-inc.hpp>
+#include <type_traits>
 #include <vector>
 
 namespace con
@@ -53,6 +55,12 @@ struct AABB
     static AABB combine(const AABB& a, const AABB& b)
     {
         return {minVec(a.lower, b.lower), maxVec(a.upper, b.upper)};
+    }
+
+    /** Covers the movement of this box with vel for the given time */
+    AABB sweep(const glm::vec2& vel, float time) const
+    {
+        return combine(*this, move(vel * time));
     }
 
     void fatten(float margin)
@@ -277,7 +285,7 @@ template <typename T> class DynamicAABBTree
         {
             if (count < N)
             {
-                local[count] = element;
+                std::memcpy(at(count), &element, sizeof(E));
             }
             else
             {
@@ -290,7 +298,7 @@ template <typename T> class DynamicAABBTree
             --count;
             if (count < N)
             {
-                return local[count];
+                return *at(count);
             }
             const E element = overflow.back();
             overflow.pop_back();
@@ -298,7 +306,7 @@ template <typename T> class DynamicAABBTree
         }
         const E& operator[](size_t i) const
         {
-            return i < N ? local[i] : overflow[i - N];
+            return i < N ? *at(i) : overflow[i - N];
         }
         size_t size() const
         {
@@ -306,7 +314,18 @@ template <typename T> class DynamicAABBTree
         }
 
       private:
-        std::array<E, N> local;
+        static_assert(std::is_trivially_copyable_v<E>);
+        E* at(size_t i)
+        {
+            return reinterpret_cast<E*>(local) + i;
+        }
+        const E* at(size_t i) const
+        {
+            return reinterpret_cast<const E*>(local) + i;
+        }
+
+        // Not initialized, a query usually only needs a few of them
+        alignas(E) std::byte local[N * sizeof(E)];
         std::vector<E> overflow;
         size_t count = 0;
     };
@@ -314,7 +333,7 @@ template <typename T> class DynamicAABBTree
     template <typename Overlaps, typename Callback>
     void queryIf(const Overlaps& overlaps, Callback& cb) const
     {
-        if (root == -1)
+        if (root == -1 || !overlaps(nodes[root].box))
             return;
 
         InlineStack<int, 64> stack;
@@ -323,16 +342,17 @@ template <typename T> class DynamicAABBTree
         while (stack.size() > 0)
         {
             const Node& node = nodes[stack.pop()];
-            if (!overlaps(node.box))
-                continue;
-
             if (node.isLeaf())
             {
                 found.push(node.id);
+                continue;
             }
-            else
+            if (overlaps(nodes[node.left].box))
             {
                 stack.push(node.left);
+            }
+            if (overlaps(nodes[node.right].box))
+            {
                 stack.push(node.right);
             }
         }

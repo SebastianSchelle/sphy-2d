@@ -54,8 +54,13 @@ struct Sim
     {
         emergency = (active && emergency)
                     || avoid::isEmergency(ship(), obstacles, kParams);
-        maneuver = avoid::chooseManeuver(
-            ship(), obstacles, kParams, active, emergency, side);
+        maneuver = avoid::chooseManeuver(ship(),
+                                         obstacles,
+                                         kParams,
+                                         {.active = active,
+                                          .emergency = emergency,
+                                          .steer = maneuver.steer,
+                                          .side = side});
         const bool now = maneuver.type != avoid::Maneuver::Type::Direct;
         changes += now != active || maneuver.side * side < 0;
         active = now;
@@ -76,6 +81,10 @@ struct Sim
                        ? vec2(0.0f)
                        : maneuver.speed * glm::normalize(to);
             want = smath::rotateVec2(want, -s, c);
+            if (maneuver.steer)
+            {
+                want = nav::limitSlide(want, velLocal);
+            }
         }
         else if (glm::length(to) > 0.5f)
         {
@@ -91,7 +100,8 @@ struct Sim
             {
                 local.toNext = smath::rotateVec2(*local.toNext, -s, c);
             }
-            want = nav::calcLegVel(local, velLocal, maxAcc);
+            want = nav::limitSlide(nav::calcLegVel(local, velLocal, maxAcc),
+                                   velLocal);
         }
         vec2 acc = kGain * (want - velLocal);
         const float scale = std::max(
@@ -208,6 +218,32 @@ TEST(Navigation, HitsNodesOfSharpTurns)
     {
         EXPECT_GT(flyPath(path, false).first, 0.0f);
     }
+}
+
+TEST(Navigation, TurnsBeforeAccelerating)
+{
+    // The target is beside or behind the ship
+    for (const vec2 target : {vec2(600, 0), vec2(0, -600), vec2(-400, -400)})
+    {
+        Sim ship{.pos = vec2(0.0f), .target = target};
+        int time = 0;
+        for (; time < 60 * 60 && glm::distance(ship.pos, target) > 10.0f;
+             ++time)
+        {
+            ship.move();
+            const float spd = glm::length(ship.vel);
+            const vec2 front(-std::sin(ship.rot), std::cos(ship.rot));
+            if (spd > 15.0f)
+            {
+                // 45 deg
+                ASSERT_GT(glm::dot(front, ship.vel), 0.7f * spd) << time;
+            }
+        }
+        EXPECT_LT(time, 40 * 60);
+    }
+    // Existing speed is kept
+    EXPECT_FLOAT_EQ(nav::limitSlide({50, 0}, {30, 0}).x, 30.0f);
+    EXPECT_FLOAT_EQ(nav::limitSlide({0, 50}, {0, 0}).y, 50.0f);
 }
 
 TEST(Navigation, DoesNotCircleAroundNode)
@@ -329,9 +365,12 @@ TEST(Avoidance, MoreManeuverableGivesWay)
                       .size = vec2(15, 20),
                       .maxAcc = {8.0f, 12.0f},
                       .maxSpd = 60.0f,
-                      .target = {0, 900}};
-            Sim light{
-                .pos = start, .maxSpd = 60.0f, .target = vec2(0, 900) - start};
+                      .target = {0, 2500}};
+            Sim light{.pos = start,
+                      .vel = 60.0f * glm::normalize(vec2(0, 450) - start),
+                      .maxSpd = 60.0f,
+                      .target = vec2(0, 450) + 4.0f * (vec2(0, 450) - start)};
+            light.rot = std::atan2(-light.vel.x, light.vel.y);
             ASSERT_TRUE(avoid::hasToGiveWay(light.ship(), heavy.ship()));
             ASSERT_FALSE(avoid::hasToGiveWay(heavy.ship(), light.ship()));
             ASSERT_FALSE(avoid::hasToGiveWay(light.ship(), light.ship()));
