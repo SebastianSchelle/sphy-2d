@@ -55,6 +55,7 @@ struct BpUserData
 struct FastBody
 {
     ecs::EntityId id;
+    entt::entity entity;  // may be gone in the next frame
     con::AABB aabb;
     vec2 vel;
 };

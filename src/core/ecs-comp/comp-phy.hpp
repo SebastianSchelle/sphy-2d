@@ -652,7 +652,24 @@ struct MoveCtrl
         BrakeMain,
         BrakeManeuver,
     };
-
+    /** What happens at the target of MoveTo */
+    enum class ArriveMode : uint8_t
+    {
+        Halt,
+        Flyby,  // fly through it without braking
+        Align,  // halt and turn to alignRot
+    };
+    /** Temporary target of a safety function, see sys-safety.hpp */
+    struct Override
+    {
+        def::SectorCoords pos;  // fly through it
+        float maxSpd;           // 0: brake
+        bool turn;              // to pos, else keep the rotation and strafe
+        int8_t side;
+        bool emergency;  // others which have to give way did not
+        uint32_t endFrame;
+        uint8_t function = 0;
+    };
 
     static const uint16_t VERSION = 1;
     static constexpr string NAME = "move-ctrl";
@@ -671,6 +688,21 @@ struct MoveCtrl
 
     std::variant<MCForwardData, MCTargetPointData> faceDirData =
         MCForwardData{10.0f};
+
+    // Set again by the task and the safety functions, not saved
+    ArriveMode arriveMode = ArriveMode::Halt;
+    float alignRot = 0.0f;
+    std::optional<def::SectorCoords> nextPos;  // node after a flyby
+    bool nextStop = false;                     // halt there
+    bool nodePassed = false;     // coast until the task sets the next node
+    float blockedRadius = 0.0f;  // an object is at the target, keep distance
+    std::optional<Override> override;
+
+    /** True if the target is reached as required by arriveMode */
+    bool isReached() const
+    {
+        return posReached && rotReached;
+    }
 
     static void fromYaml(entt::registry& registry,
                          entt::entity entity,

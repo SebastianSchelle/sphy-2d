@@ -13,6 +13,10 @@ struct CollAvoid
 
     bool active = true;
     uint32_t nextRunFrame = 0;
+    // Result of the last run, not saved
+    uint32_t lastRunFrame = 0;
+    uint32_t numPredictions = 0;
+    bool canEvade = true;  // false: no safe maneuver was found
 };
 
 #define SER_COLL_AVOID                                                         \

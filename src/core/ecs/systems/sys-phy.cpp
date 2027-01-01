@@ -3,15 +3,17 @@
 #include "ptr-handle.hpp"
 #include "sector.hpp"
 #include <algorithm>
-#include <coll-solver.hpp>
-#include <config-manager/config-manager.hpp>
 #include <cmath>
+#include <coll-solver.hpp>
+#include <comp-ai.hpp>
 #include <comp-ident.hpp>
 #include <comp-phy.hpp>
 #include <comp-storage.hpp>
 #include <comp-struct.hpp>
+#include <config-manager/config-manager.hpp>
 #include <engine.hpp>
 #include <event-dispatcher.hpp>
+#include <move-nav.hpp>
 #include <optional>
 #include <sys-collavoid.hpp>
 #include <sys-phy.hpp>
@@ -21,7 +23,9 @@
 namespace ecs
 {
 
-const float velMargin = 0.5f;
+const float velMargin = nav::kVelMargin;
+const float haltVel = 1.0f;       // [m/s] slower: has stopped
+const float alignRotVel = 0.05f;  // [rad/s]
 const float posDeadband = 0.1f;
 const float velDeadband = 0.04f;
 const float rotDeadband = 0.03f;
@@ -53,13 +57,13 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
               PhysicsBody,
               PhyThrust>()
         .each(
-            [ptrHandle](auto entity,
-                        auto& sectorId,
-                        auto& moveCtrl,
-                        auto& transform,
-                        auto& transformCache,
-                        auto& physicsBody,
-                        auto& phyThrust)
+            [ptrHandle, reg, dt](auto entity,
+                                 auto& sectorId,
+                                 auto& moveCtrl,
+                                 auto& transform,
+                                 auto& transformCache,
+                                 auto& physicsBody,
+                                 auto& phyThrust)
             {
                 vec2 d_w;
                 vec2 d_l;
@@ -80,45 +84,85 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                     calcLocalSpaceVectorsDone = true;
                 };
 
-                auto ctrlPos = [&](def::SectorCoords trgt)
+                auto toLocal = [&](const def::SectorCoords& trgt)
                 {
-                    // Thrust control =====================
+                    calcLocalSpaceVectors(trgt);
+                    return d_l;
+                };
+
+                // Thrust control =====================
+                const bool isMoveTo =
+                    moveCtrl.moveMode == MoveCtrl::MoveMode::MoveTo;
+                const bool isFlyby =
+                    moveCtrl.arriveMode == MoveCtrl::ArriveMode::Flyby;
+                bool isAtTarget = false;
+                auto ctrlPos = [&]()
+                {
                     const float m = physicsBody.mass;
-                    const vec2 v_vel = physicsBody.vel;
-                    const vec2 v_vel_l = smath::rotateVec2(v_vel, -s, c);
-                    const float v = glm::length(v_vel);
+                    const vec2 v_vel_l =
+                        smath::rotateVec2(physicsBody.vel, -s, c);
+                    const float v = glm::length(v_vel_l);
+                    const vec2 maxAcc = vec2(phyThrust.thrustManeuverMax,
+                                             phyThrust.thrustMainMax)
+                                        / m;
 
-
-                    vec2 v_des_l = vec2(0.0f, 0.0f);
-
-                    moveCtrl.posReached = d_l_mag < moveCtrl.allowedPosError;
-                    if (!moveCtrl.posReached)
+                    // Is the target of the task reached? Also checked while it
+                    // is overridden, the ship may still pass it.
+                    nav::Leg leg{.toNode = toLocal(moveCtrl.spPos),
+                                 .posError = moveCtrl.allowedPosError
+                                             + moveCtrl.blockedRadius,
+                                 .stop = !isFlyby,
+                                 .maxSpd = phyThrust.maxSpd};
+                    const float dist = d_l_mag;
+                    isAtTarget = dist < leg.posError;
+                    if (isFlyby)
                     {
-                        // t_ml: maximum thrust vector in object local space and
-                        // target direction
-                        const float tm_x = phyThrust.thrustManeuverMax;
-                        const float tm_y = phyThrust.thrustMainMax;
-                        const float absX = fabsf(d_l.x);
-                        const float absY = fabsf(d_l.y);
-                        const float k_t =
-                            std::min(tm_x / std::max(absX, 1e-4f),
-                                     tm_y / std::max(absY, 1e-4f));
-                        const vec2 t_ml = k_t * d_l;
-                        // t_m: maximum thrust magnitude
-                        // a_m: maximum acceleration
-                        // v_m: desired velocity
-                        const float t_m = glm::length(t_ml);
-                        const float a_m = t_m / m;
-                        const float v_m = sqrtf(2.0f * a_m * d_l_mag);
-                        // v_des: desired velocity magnitude
-                        // v_des_l: desired velocity in object local space
-                        const float v_des =
-                            std::min(velMargin * v_m, phyThrust.maxSpd);
-                        v_des_l = v_des * d_l / d_l_mag;
+                        moveCtrl.rotReached = true;
+                        moveCtrl.posReached = nav::hasPassed(
+                            leg.toNode, v_vel_l, dt, leg.posError);
+                        moveCtrl.nodePassed = moveCtrl.posReached;
+                        if (moveCtrl.posReached)
+                        {
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        moveCtrl.posReached = isAtTarget && v < haltVel;
                     }
 
-                    const bool inPosDeadzone =
-                        d_l_mag < posDeadband && v < velDeadband;
+                    vec2 v_des_l = vec2(0.0f, 0.0f);
+                    if (moveCtrl.override)
+                    {
+                        const auto& over = *moveCtrl.override;
+                        const vec2 toNode = toLocal(over.pos);
+                        if (over.maxSpd > 0.0f && d_l_mag > 1e-2f)
+                        {
+                            v_des_l = over.maxSpd * toNode / d_l_mag;
+                        }
+                    }
+                    else if (!isAtTarget)
+                    {
+                        if (moveCtrl.blockedRadius > 0.0f)
+                        {
+                            // Stop in front of the object
+                            leg.stop = true;
+                            leg.toNode *=
+                                (dist - moveCtrl.blockedRadius) / dist;
+                        }
+                        else if (isFlyby && moveCtrl.nextPos)
+                        {
+                            leg.toNext =
+                                toLocal(*moveCtrl.nextPos) - leg.toNode;
+                            leg.nextStop = moveCtrl.nextStop;
+                            toLocal(moveCtrl.spPos);
+                        }
+                        v_des_l = nav::calcLegVel(leg, v_vel_l, maxAcc);
+                    }
+
+                    const bool inPosDeadzone = !moveCtrl.override
+                                               && dist < posDeadband
+                                               && v < velDeadband;
                     if (inPosDeadzone)
                     {
                         phyThrust.setThrustNone();
@@ -167,8 +211,10 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                 {
                     case MoveCtrl::MoveMode::MoveTo:
                     {
-                        calcLocalSpaceVectors(moveCtrl.spPos);
-                        ctrlPos(moveCtrl.spPos);
+                        if (!moveCtrl.nodePassed)
+                        {
+                            ctrlPos();
+                        }
                         break;
                     }
                     case MoveCtrl::MoveMode::Brake:
@@ -229,7 +275,21 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                     phyThrust.setTorque(trq);
                 };
 
-                switch (moveCtrl.turnMode)
+                const bool align =
+                    isMoveTo && isAtTarget && !moveCtrl.override
+                    && moveCtrl.arriveMode == MoveCtrl::ArriveMode::Align;
+                auto turnMode = moveCtrl.turnMode;
+                if (align || (isMoveTo && moveCtrl.nodePassed))
+                {
+                    turnMode = MoveCtrl::TurnMode::None;
+                }
+                else if (isMoveTo && moveCtrl.override
+                         && !moveCtrl.override->turn)
+                {
+                    // Strafe
+                    turnMode = MoveCtrl::TurnMode::Brake;
+                }
+                switch (turnMode)
                 {
                     case MoveCtrl::TurnMode::Forward:
                     {
@@ -261,7 +321,7 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                         {
                             moveCtrl.spRot = atan2f(-tgtDir.x, tgtDir.y);
                         }
-                        ctrlW(moveCtrl.spRot);
+                        ctrlAngle(moveCtrl.spRot);
                     }
                     break;
                     case MoveCtrl::TurnMode::Brake:
@@ -271,6 +331,29 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                     break;
                     default:
                         break;
+                }
+                if (align)
+                {
+                    moveCtrl.spRot = moveCtrl.alignRot;
+                    ctrlAngle(moveCtrl.alignRot);
+                    moveCtrl.rotReached =
+                        moveCtrl.rotReached
+                        && std::abs(physicsBody.rotVel) < alignRotVel;
+                }
+                else if (isMoveTo
+                         && moveCtrl.arriveMode == MoveCtrl::ArriveMode::Align)
+                {
+                    // Only the final rotation counts
+                    moveCtrl.rotReached = false;
+                }
+
+                // Tasks run rarely, but the next node is needed now
+                if (isMoveTo && moveCtrl.isReached())
+                {
+                    if (auto* ai = reg->template try_get<Ai>(entity))
+                    {
+                        ai->nextRunFrame = ptrHandle->frameCnt;
+                    }
                 }
             });
 }
@@ -395,6 +478,7 @@ void sysPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                         > fastSpd * fastSpd)
                     {
                         sector->fastBodies.push_back({.id = entityId,
+                                                      .entity = entity,
                                                       .aabb = newAabb,
                                                       .vel = physicsBody.vel});
                     }

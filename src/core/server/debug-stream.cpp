@@ -230,6 +230,26 @@ void DebugStream::collectPredictions(world::Sector* sector,
     }
     addBatch(Kind::PredictionHit, sector, area, tmp2);
     addBatch(Kind::PredictionLine, sector, area, tmp1);
+
+    tmp1.clear();
+    sector->getRegistry()
+        ->getRegistry()
+        ->view<ecs::MoveCtrl, ecs::Transform>()
+        .each(
+            [&](const ecs::MoveCtrl& move, const ecs::Transform& tr)
+            {
+                if (move.override && area.containsPoint(tr.pos))
+                {
+                    const auto& pos = move.override->pos;
+                    tmp1.push_back(
+                        {tr.pos,
+                         ptrHandle->world->translateCoords(
+                             pos.sectorPos,
+                             ptrHandle->world->sectorCoordsToId(pos.pos),
+                             sector->getId())});
+                }
+            });
+    addBatch(Kind::AvoidanceNode, sector, area, tmp1);
 }
 
 }  // namespace sphys

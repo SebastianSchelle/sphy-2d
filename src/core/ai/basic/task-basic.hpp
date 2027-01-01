@@ -12,13 +12,31 @@ namespace ai
 namespace taskdata
 {
 
+using ArriveMode = ecs::MoveCtrl::ArriveMode;
+
 struct MoveToTarget
 {
     def::SectorCoords spPos;
     float allowedPosError;
     float allowedRotError;
     float minFaceForwardDist = 10.0f;
+    ArriveMode arrive = ArriveMode::Halt;
+    float rot = 0.0f;  // only for ArriveMode::Align, allowedRotError is needed
+    // Flyby: the ship keeps its speed if something follows
+    bool hasNext = false;
+    std::optional<def::SectorCoords> nextPos = std::nullopt;
+    bool nextStop = true;
 };
+
+/** Node of a path */
+struct Waypoint
+{
+    def::SectorCoords pos;
+    ArriveMode arrive = ArriveMode::Halt;
+    float rot = 0.0f;  // only for ArriveMode::Align
+    float allowedPosError = 10.0f;
+};
+constexpr float kAlignRotError = 0.05f;  // [rad]
 
 // Drive toward spPos; returns true when pos/rot targets are reached.
 bool applyMoveToTarget(ecs::MoveCtrl* moveCtrl, const MoveToTarget& target);
@@ -76,9 +94,8 @@ struct Patrol
 
     struct Config
     {
-        std::vector<def::SectorCoords> wayPoints;
-        float allowedPosError = 10.0f;
-        float allowedRotError = M_PIf;
+        std::vector<Waypoint> wayPoints;
+        bool loop = false;  // start again after the last one
     };
     struct State
     {
@@ -95,9 +112,7 @@ struct Goto
 
     struct Config
     {
-        def::SectorCoords target;
-        float allowedPosError = 10.0f;
-        float allowedRotError = M_PIf;
+        Waypoint target;
     };
     Config config;
 };

@@ -111,6 +111,20 @@ ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship, uint32_t idx)
     auto* reg = sector->getRegistry()->getRegistry();
     objb::Physics::velocity(reg, slot->entity, ship.place.vel);
 
+    std::vector<ai::taskdata::Waypoint> waypoints;
+    for (const auto& wp : ship.waypoints)
+    {
+        using Arrive = ShipSetup::Waypoint::Arrive;
+        using ai::taskdata::ArriveMode;
+        waypoints.push_back(
+            {.pos = wp.pos,
+             .arrive = wp.arrive == Arrive::Flyby   ? ArriveMode::Flyby
+                       : wp.arrive == Arrive::Align ? ArriveMode::Align
+                                                    : ArriveMode::Halt,
+             .rot = wp.rot,
+             .allowedPosError = wp.margin});
+    }
+
     using Task = ShipSetup::Task;
     switch (ship.task)
     {
@@ -130,10 +144,23 @@ ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship, uint32_t idx)
             setDefaultTask(sector, entityId, ai::taskdata::UniversePatrol{});
             break;
         case Task::Patrol:
-            setDefaultTask(sector,
-                           entityId,
-                           ai::taskdata::Patrol{
-                               .config = {.wayPoints = ship.waypoints}});
+            setDefaultTask(
+                sector,
+                entityId,
+                ai::taskdata::Patrol{
+                    .config = {.wayPoints = waypoints, .loop = true}});
+            break;
+        case Task::Goto:
+            setDefaultTask(sector, entityId, ai::taskdata::Idle{});
+            if (const auto* ai = reg->try_get<ecs::Ai>(slot->entity))
+            {
+                for (const auto& waypoint : waypoints)
+                {
+                    sector->getTaskSystem().addTaskLast(
+                        ai->stackHandle,
+                        ai::taskdata::Goto{.config = {.target = waypoint}});
+                }
+            }
             break;
     }
 

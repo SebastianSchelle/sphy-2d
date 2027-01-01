@@ -7,6 +7,7 @@ target_sources(sphy_core_ecs_systems INTERFACE
     sys-lifetime.cpp
     sys-specsys.cpp
     sys-collavoid.cpp
+    sys-safety.cpp
 )
 
 target_include_directories(sphy_core_ecs_systems

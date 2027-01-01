@@ -10,26 +10,55 @@ namespace taskdata
 
 bool applyMoveToTarget(ecs::MoveCtrl* moveCtrl, const MoveToTarget& target)
 {
-    moveCtrl->moveMode = ecs::MoveCtrl::MoveMode::MoveTo;
-    moveCtrl->spPos = target.spPos;
-    moveCtrl->allowedPosError = target.allowedPosError;
-    moveCtrl->allowedRotError = target.allowedRotError;
-    moveCtrl->turnMode = ecs::MoveCtrl::TurnMode::Forward;
-    moveCtrl->faceDirData =
-        ecs::MoveCtrl::MCForwardData{target.minFaceForwardDist};
-
-    if (moveCtrl->moveMode != ecs::MoveCtrl::MoveMode::Brake
-        && moveCtrl->posReached
-        && moveCtrl->turnMode != ecs::MoveCtrl::TurnMode::Brake
-        && moveCtrl->rotReached)
+    using MoveCtrl = ecs::MoveCtrl;
+    const bool sameTarget = moveCtrl->moveMode == MoveCtrl::MoveMode::MoveTo
+                            && moveCtrl->spPos == target.spPos
+                            && moveCtrl->arriveMode == target.arrive;
+    if (!sameTarget || !moveCtrl->isReached())
     {
         moveCtrl->posReached = false;
         moveCtrl->rotReached = false;
-        moveCtrl->moveMode = ecs::MoveCtrl::MoveMode::Brake;
-        moveCtrl->turnMode = ecs::MoveCtrl::TurnMode::Brake;
-        return true;
     }
-    return false;
+    moveCtrl->nodePassed = false;
+    moveCtrl->moveMode = MoveCtrl::MoveMode::MoveTo;
+    moveCtrl->spPos = target.spPos;
+    moveCtrl->allowedPosError = target.allowedPosError;
+    moveCtrl->allowedRotError = target.allowedRotError;
+    moveCtrl->turnMode = MoveCtrl::TurnMode::Forward;
+    moveCtrl->faceDirData = MoveCtrl::MCForwardData{target.minFaceForwardDist};
+    moveCtrl->arriveMode = target.arrive;
+    moveCtrl->alignRot = target.rot;
+    moveCtrl->nextPos = target.nextPos;
+    moveCtrl->nextStop = target.nextStop;
+    if (!moveCtrl->isReached())
+    {
+        return false;
+    }
+
+    moveCtrl->posReached = false;
+    moveCtrl->rotReached = false;
+    if (target.arrive == ArriveMode::Flyby && target.hasNext)
+    {
+        // Keep the speed until the next node is set
+        moveCtrl->nodePassed = true;
+    }
+    else
+    {
+        moveCtrl->moveMode = MoveCtrl::MoveMode::Brake;
+        moveCtrl->turnMode = MoveCtrl::TurnMode::Brake;
+    }
+    return true;
+}
+
+static MoveToTarget toTarget(const Waypoint& waypoint)
+{
+    return {.spPos = waypoint.pos,
+            .allowedPosError = waypoint.allowedPosError,
+            .allowedRotError = waypoint.arrive == ArriveMode::Align
+                                   ? kAlignRotError
+                                   : 2.0f * M_PIf,
+            .arrive = waypoint.arrive,
+            .rot = waypoint.rot};
 }
 
 TaskFunResult Idle::function(TaskFunArgs* args)
@@ -132,13 +161,37 @@ TaskFunResult Patrol::function(TaskFunArgs* args)
         SCHED_NEXT(DEFAULT_INTERVAL);
         return TaskFunResult::EcsCompMissing;
     }
-    auto& wayPoint = config.wayPoints[state.currentWayPointIndex];
-    if (applyMoveToTarget(moveCtrl,
-                          {.spPos = wayPoint,
-                           .allowedPosError = config.allowedPosError,
-                           .allowedRotError = config.allowedRotError}))
+    // The next waypoint is set at once, so the ship does not lose speed
+    for (size_t i = 0; i < config.wayPoints.size(); ++i)
     {
-        state.currentWayPointIndex++;
+        MoveToTarget target =
+            toTarget(config.wayPoints[state.currentWayPointIndex]);
+        const size_t nextIdx = state.currentWayPointIndex + 1;
+        if (nextIdx < config.wayPoints.size() || config.loop)
+        {
+            const auto& next =
+                config.wayPoints[nextIdx % config.wayPoints.size()];
+            // A single waypoint can not be passed again and again
+            target.hasNext = config.wayPoints.size() > 1;
+            target.nextPos = next.pos;
+            target.nextStop = next.arrive != ArriveMode::Flyby;
+        }
+        else
+        {
+            target.hasNext = args->hasNext;
+            target.nextPos = args->nextPos;
+            target.nextStop = args->nextStop;
+        }
+        if (!applyMoveToTarget(moveCtrl, target))
+        {
+            break;
+        }
+        state.currentWayPointIndex =
+            config.loop ? nextIdx % config.wayPoints.size() : nextIdx;
+        if (state.currentWayPointIndex >= config.wayPoints.size())
+        {
+            return TaskFunResult::Done;
+        }
     }
     SCHED_NEXT(DEFAULT_INTERVAL);
     return TaskFunResult::Continue;
@@ -155,10 +208,11 @@ TaskFunResult Goto::function(TaskFunArgs* args)
         SCHED_NEXT(DEFAULT_INTERVAL);
         return TaskFunResult::EcsCompMissing;
     }
-    if (applyMoveToTarget(moveCtrl,
-                          {.spPos = config.target,
-                           .allowedPosError = config.allowedPosError,
-                           .allowedRotError = config.allowedRotError}))
+    MoveToTarget target = toTarget(config.target);
+    target.hasNext = args->hasNext;
+    target.nextPos = args->nextPos;
+    target.nextStop = args->nextStop;
+    if (applyMoveToTarget(moveCtrl, target))
     {
         SCHED_NEXT(DEFAULT_INTERVAL);
         return TaskFunResult::Done;

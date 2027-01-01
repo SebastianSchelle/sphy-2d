@@ -42,6 +42,19 @@ static bool isDue(const CollAvoid& collAvoid, uint32_t frame)
            || collAvoid.nextRunFrame > frame + frameskip;
 }
 
+bool canCollide(const entt::registry& reg,
+                entt::entity a,
+                entt::entity b,
+                const PtrHandle* ptrHandle)
+{
+    const auto* collA = reg.try_get<Collider>(a);
+    const auto* collB = reg.try_get<Collider>(b);
+    return !collA || !collB
+           || ptrHandle->collisionLayerMat
+                  ->getInteraction(collA->colliderType, collB->colliderType)
+                  .enabled;
+}
+
 struct Candidate
 {
     EntityId id;
@@ -53,11 +66,12 @@ struct Candidate
  * Only looks at objects in the same sector. Ships close to a border do not see
  * the other side, this keeps the sector updates independent of each other.
  */
-static void predict(world::Sector* sector,
-                    entt::entity entity,
-                    const EntityId entityId,
-                    const con::AABB& aabb,
-                    const vec2& vel)
+static uint32_t predict(world::Sector* sector,
+                        entt::entity entity,
+                        const EntityId entityId,
+                        const con::AABB& aabb,
+                        const vec2& vel,
+                        const PtrHandle* ptrHandle)
 {
     static thread_local vector<Candidate> candidates;
     candidates.clear();
@@ -67,7 +81,7 @@ static void predict(world::Sector* sector,
     {
         sector->queryBroadphase(
             sweep.boxes[i],
-            [reg, entityId](const world::BpUserData& data)
+            [reg, entityId, entity, ptrHandle](const world::BpUserData& data)
             {
                 if (data.type != world::BpUserType::Ecs)
                 {
@@ -76,7 +90,8 @@ static void predict(world::Sector* sector,
                 const auto ent = data.data.ent;
                 const auto* id = reg->try_get<EntityId>(ent);
                 const auto* bp = reg->try_get<Broadphase>(ent);
-                if (!id || !bp || *id == entityId)
+                if (!id || !bp || *id == entityId
+                    || !canCollide(*reg, entity, ent, ptrHandle))
                 {
                     return;
                 }
@@ -102,6 +117,7 @@ static void predict(world::Sector* sector,
               { return a.id.index < b.id.index; });
     EntityId last = EntityId::Invalid();
     bool first = true;
+    uint32_t num = 0;
     for (const auto& cand : candidates)
     {
         if (!first && cand.id == last)
@@ -114,6 +130,7 @@ static void predict(world::Sector* sector,
             aabb, cand.aabb, cand.vel - vel, sweepParams.timeHorizon);
         if (t)
         {
+            ++num;
             sector->collPredictions.push_back(
                 {.entity = entity,
                  .self = entityId,
@@ -122,6 +139,7 @@ static void predict(world::Sector* sector,
                  .pos = aabb.center() + vel * *t});
         }
     }
+    return num;
 }
 
 void sysCollAvoidImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
@@ -143,18 +161,20 @@ void sysCollAvoidImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                   });
 
     reg->view<EntityId, CollAvoid, PhysicsBody, Broadphase>().each(
-        [sector, frame](auto entity,
-                        const EntityId& entityId,
-                        CollAvoid& collAvoid,
-                        const PhysicsBody& phy,
-                        const Broadphase& bp)
+        [sector, frame, ptrHandle](auto entity,
+                                   const EntityId& entityId,
+                                   CollAvoid& collAvoid,
+                                   const PhysicsBody& phy,
+                                   const Broadphase& bp)
         {
             if (!collAvoid.active || !isDue(collAvoid, frame)
                 || bp.proxyId <= Broadphase::INVALID_PROXY_ID)
             {
                 return;
             }
-            predict(sector, entity, entityId, bp.fatAABB, phy.vel);
+            collAvoid.numPredictions = predict(
+                sector, entity, entityId, bp.fatAABB, phy.vel, ptrHandle);
+            collAvoid.lastRunFrame = frame;
             // Distribute first runs, otherwise all ships run in the same frame
             const uint32_t stagger =
                 collAvoid.nextRunFrame == 0 ? entityId.index % frameskip : 0;

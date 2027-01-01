@@ -1,0 +1,121 @@
+#ifndef MOVE_NAV_HPP
+#define MOVE_NAV_HPP
+
+#include <algorithm>
+#include <cmath>
+#include <optional>
+#include <std-inc.hpp>
+
+/** Calculations of the move controller, all vectors are in ship space */
+namespace ecs::nav
+{
+
+/** Part of the possible speed which is used, the rest is the safety margin */
+constexpr float kVelMargin = 0.5f;
+
+/**
+ * Maximum acceleration into a direction.
+ * @param maxAcc  of the maneuver (x) and the main thrusters (y)
+ */
+inline float accAlong(const vec2& dir, const vec2& maxAcc)
+{
+    const float x = maxAcc.x / std::max(std::fabs(dir.x), 1e-4f);
+    const float y = maxAcc.y / std::max(std::fabs(dir.y), 1e-4f);
+    return std::max(std::min(x, y) * glm::length(dir), 1e-3f);
+}
+
+/** Way to a node */
+struct Leg
+{
+    vec2 toNode;
+    float posError;              // the node is reached within this distance
+    bool stop;                   // halt at the node, else fly through it
+    std::optional<vec2> toNext;  // from the node to the following one
+    bool nextStop = false;
+    float maxSpd;
+};
+
+/** Highest speed from which the ship can stop within dist */
+inline float calcHaltSpeed(float dist, float acc)
+{
+    return kVelMargin * std::sqrt(2.0f * acc * std::max(0.0f, dist));
+}
+
+/** Desired velocity, the node has to be at least 1 mm away */
+inline vec2 calcLegVel(const Leg& leg, const vec2& vel, const vec2& maxAcc)
+{
+    const float dist = glm::length(leg.toNode);
+    vec2 dir = leg.toNode / dist;
+    const float acc = accAlong(dir, maxAcc);
+    const float haltSpd = std::min(calcHaltSpeed(dist, acc), leg.maxSpd);
+    if (leg.stop)
+    {
+        return haltSpd * dir;
+    }
+
+    // A circle with the radius r = v^2 / acc through the ship, which starts
+    // with a wrong direction, hits a point at: dist = 2 * r * sin(angle)
+    const float accSide = accAlong(vec2(-dir.y, dir.x), maxAcc);
+    const auto turnSpd = [accSide](float d, float sinAngle)
+    { return std::sqrt(accSide * d / (2.0f * std::max(sinAngle, 1e-4f))); };
+
+    // Not faster than possible to get to the following node
+    float nodeSpd = leg.maxSpd;
+    const float nextDist = leg.toNext ? glm::length(*leg.toNext) : 0.0f;
+    if (nextDist > 1e-3f)
+    {
+        const vec2 nextDir = *leg.toNext / nextDist;
+        const float sinAngle =
+            glm::dot(dir, nextDir) > 0.0f
+                ? std::fabs(dir.x * nextDir.y - dir.y * nextDir.x)
+                : 1.0f;
+        nodeSpd = std::min(nodeSpd, turnSpd(nextDist, sinAngle));
+        if (leg.nextStop)
+        {
+            nodeSpd = std::min(nodeSpd, calcHaltSpeed(nextDist, acc));
+        }
+    }
+    const float brake = calcHaltSpeed(dist, acc);
+    float spd =
+        std::min(leg.maxSpd, std::sqrt(nodeSpd * nodeSpd + brake * brake));
+
+    const float curSpd = glm::length(vel);
+    if (curSpd > 1.0f)
+    {
+        const vec2 velDir = vel / curSpd;
+        const float miss =
+            std::fabs(velDir.x * leg.toNode.y - velDir.y * leg.toNode.x);
+        if (glm::dot(velDir, dir) <= 0.0f)
+        {
+            spd = std::min(spd, haltSpd);
+        }
+        else if (miss > 0.5f * leg.posError)
+        {
+            // Otherwise the ship would circle around the node
+            spd = std::min(spd, turnSpd(dist, miss / dist));
+        }
+        else if (dist < curSpd)
+        {
+            // Good enough, do not correct the direction in the last second
+            dir = velDir;
+        }
+    }
+    return spd * dir;
+}
+
+/** True if the node was closer than posError at any time during the last dt */
+inline bool
+hasPassed(const vec2& toNode, const vec2& vel, float dt, float posError)
+{
+    const vec2 move = vel * dt;
+    const vec2 before = toNode + move;
+    const float len2 = glm::dot(move, move);
+    const float t = len2 > 1e-9f
+                        ? std::clamp(glm::dot(before, move) / len2, 0.0f, 1.0f)
+                        : 1.0f;
+    return glm::length(before - move * t) <= posError;
+}
+
+}  // namespace ecs::nav
+
+#endif

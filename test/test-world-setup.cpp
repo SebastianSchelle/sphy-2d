@@ -58,9 +58,9 @@ spawn:
     EXPECT_EQ(patrol.task, ShipSetup::Task::Patrol);
     ASSERT_EQ(patrol.waypoints.size(), 2);
     // The short form uses the sector of the ship
-    EXPECT_EQ(patrol.waypoints[0].pos.x, 1);
-    EXPECT_EQ(patrol.waypoints[0].sectorPos, vec2(3.0f, 4.0f));
-    EXPECT_EQ(patrol.waypoints[1].pos.y, 1);
+    EXPECT_EQ(patrol.waypoints[0].pos.pos.x, 1);
+    EXPECT_EQ(patrol.waypoints[0].pos.sectorPos, vec2(3.0f, 4.0f));
+    EXPECT_EQ(patrol.waypoints[1].pos.pos.y, 1);
 
     ASSERT_EQ(setup.asteroids.size(), 1);
     EXPECT_EQ(setup.asteroids[0].place.count, 3);
@@ -80,6 +80,11 @@ TEST(WorldSetup, RejectsInvalidSetups)
              "{spawn: {ships: [{task: dance}]}}",
              "{spawn: {ships: [{task: patrol}]}}",
              "{spawn: {ships: [{waypoints: [[1, 2]]}]}}",
+             "{spawn: {ships: [{task: goto}]}}",
+             "{spawn: {ships: [{task: goto, waypoints: [{arrive: jump}]}]}}",
+             "{spawn: {ships: [{task: goto, waypoints: [{arrive: align}]}]}}",
+             "{spawn: {ships: [{task: goto, waypoints: [{rot: 90}]}]}}",
+             "{spawn: {ships: [{task: goto, waypoints: [{margin: 0}]}]}}",
              "{spawn: {ships: [{player: true}, {player: true}]}}",
              "{spawn: {ships: [{player: true, count: 2}]}}",
              "{spawn: {items: [{quantity: 2}]}}",
@@ -88,6 +93,23 @@ TEST(WorldSetup, RejectsInvalidSetups)
     {
         EXPECT_THROW(parse(yaml), std::runtime_error) << yaml;
     }
+}
+
+TEST(WorldSetup, ArriveModes)
+{
+    using Arrive = ShipSetup::Waypoint::Arrive;
+    const auto setup = parse("{spawn: {ships: [{task: goto, waypoints: ["
+                             "[1, 2],"
+                             "{pos: [3, 4], arrive: flyby, margin: 25},"
+                             "{pos: [5, 6], arrive: align, rot: 90}]}]}}");
+    EXPECT_EQ(setup.ships[0].task, ShipSetup::Task::Goto);
+    const auto& wp = setup.ships[0].waypoints;
+    ASSERT_EQ(wp.size(), 3);
+    EXPECT_EQ(wp[0].arrive, Arrive::Halt);
+    EXPECT_EQ(wp[1].arrive, Arrive::Flyby);
+    EXPECT_EQ(wp[1].margin, 25.0f);
+    EXPECT_EQ(wp[2].arrive, Arrive::Align);
+    EXPECT_NEAR(wp[2].rot, M_PI_2, 1e-5);
 }
 
 TEST(WorldSetup, Placement)

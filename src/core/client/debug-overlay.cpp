@@ -25,6 +25,7 @@ static const Style& getStyle(Kind kind)
         {dbgdraw::SweepBoxes, 0x3000ffff, 1.0f, false},      // SweepBox
         {dbgdraw::CollPrediction, 0x802222ff, 1.0f, true},   // PredictionLine
         {dbgdraw::CollPrediction, 0x802222ff, 2.0f, false},  // PredictionHit
+        {dbgdraw::CollPrediction, 0xff40ff40, 2.0f, true},   // AvoidanceNode
     }};
     return styles[(size_t)kind];
 }

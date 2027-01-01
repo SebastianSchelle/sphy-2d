@@ -41,6 +41,7 @@ enum class Kind : uint8_t
     SweepBox,        // rect
     PredictionLine,  // line
     PredictionHit,   // rect
+    AvoidanceNode,   // line, from the ship to its temporary target
     Count,
 };
 

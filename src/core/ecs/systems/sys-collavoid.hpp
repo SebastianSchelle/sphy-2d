@@ -13,6 +13,12 @@ void initCollAvoid(const cfg::ConfigManager& config);
 const SweepParams& getSweepParams();
 void sysCollAvoidImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle);
 
+/** False if collisions between both are disabled */
+bool canCollide(const entt::registry& reg,
+                entt::entity a,
+                entt::entity b,
+                const PtrHandle* ptrHandle);
+
 const System sysCollAvoid = {.name = "sysCollAvoid",
                              .sysFlags = SystemFlags::ActiveSector,
                              .function = sysCollAvoidImpl};

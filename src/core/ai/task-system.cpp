@@ -52,12 +52,42 @@ TaskFunResult TaskStack::runTask(TaskFunArgs* args)
             tasks.push_back(defaultTask);
         }
     }
+    // A flyby needs to know where to go afterwards
+    const bool idleDefault =
+        std::holds_alternative<taskdata::Idle>(defaultTask);
+    args->hasNext = tasks.size() > 1 || !idleDefault;
+    if (tasks.size() > 1)
+    {
+        const auto& next = tasks[tasks.size() - 2];
+        const taskdata::Waypoint* waypoint = nullptr;
+        if (const auto* go = std::get_if<taskdata::Goto>(&next))
+        {
+            waypoint = &go->config.target;
+        }
+        else if (const auto* patrol = std::get_if<taskdata::Patrol>(&next);
+                 patrol
+                 && patrol->state.currentWayPointIndex
+                        < patrol->config.wayPoints.size())
+        {
+            waypoint =
+                &patrol->config.wayPoints[patrol->state.currentWayPointIndex];
+        }
+        if (waypoint)
+        {
+            args->nextPos = waypoint->pos;
+            args->nextStop = waypoint->arrive != taskdata::ArriveMode::Flyby;
+        }
+    }
     auto& task = tasks.back();
     auto result = std::visit(
         [args](auto& taskData) { return taskData.function(args); }, task);
     if (result != TaskFunResult::Continue)
     {
         tasks.pop_back();
+        if (result == TaskFunResult::Done && args->hasNext)
+        {
+            *args->nextRunFrame = args->ptrHandle->frameCnt + 1;
+        }
     }
     return result;
 }

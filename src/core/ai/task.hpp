@@ -37,6 +37,10 @@ struct TaskFunArgs
     ecs::PtrHandle* ptrHandle;
     uint32_t* nextRunFrame;
     world::Sector* sector;
+    // Set by the task stack, for nodes without a halt
+    bool hasNext = false;  // another task follows
+    std::optional<def::SectorCoords> nextPos = std::nullopt;  // of that task
+    bool nextStop = true;
 };
 
 typedef TaskFunResult (*TaskFunction)(TaskFunArgs* args);

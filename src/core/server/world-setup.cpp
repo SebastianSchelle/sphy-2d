@@ -156,7 +156,42 @@ ShipSetup::Task readTask(const YAML::Node& node)
     {
         return ShipSetup::Task::Patrol;
     }
+    if (task == "goto")
+    {
+        return ShipSetup::Task::Goto;
+    }
     fail(node, "unknown task " + task);
+}
+
+void readArrive(const YAML::Node& node, ShipSetup::Waypoint& waypoint)
+{
+    using Arrive = ShipSetup::Waypoint::Arrive;
+    string arrive = "halt";
+    read(node, "arrive", arrive);
+    if (arrive == "flyby")
+    {
+        waypoint.arrive = Arrive::Flyby;
+    }
+    else if (arrive == "align")
+    {
+        waypoint.arrive = Arrive::Align;
+    }
+    else if (arrive != "halt")
+    {
+        fail(node, "arrive can be halt, flyby or align");
+    }
+    if ((waypoint.arrive == Arrive::Align) != bool(node["rot"]))
+    {
+        fail(node, "arrive: align and rot need each other");
+    }
+    float degrees = 0.0f;
+    read(node, "rot", degrees);
+    waypoint.rot = smath::degToRad(degrees);
+    read(node, "margin", waypoint.margin);
+    if (!(waypoint.margin >= 0.5f))
+    {
+        fail(node, "margin has to be at least 0.5");
+    }
 }
 
 ShipSetup readShip(const YAML::Node& node)
@@ -187,10 +222,13 @@ ShipSetup readShip(const YAML::Node& node)
             [&ship](const YAML::Node& wp)
             {
                 // Short form [x, y] is in the sector of the ship
-                def::SectorCoords coords{.pos = ship.place.sector};
+                ShipSetup::Waypoint waypoint;
+                auto& coords = waypoint.pos;
+                coords.pos = ship.place.sector;
                 if (wp.IsMap())
                 {
-                    checkKeys(wp, {"sector", "pos"});
+                    checkKeys(wp, {"sector", "pos", "arrive", "rot", "margin"});
+                    readArrive(wp, waypoint);
                     readSector(wp, coords.pos);
                     readVec(wp, "pos", coords.sectorPos);
                 }
@@ -199,11 +237,13 @@ ShipSetup readShip(const YAML::Node& node)
                     const auto [x, y] = toPair<float>(wp);
                     coords.sectorPos = vec2(x, y);
                 }
-                ship.waypoints.push_back(coords);
+                ship.waypoints.push_back(waypoint);
             });
-    if ((ship.task == ShipSetup::Task::Patrol) == ship.waypoints.empty())
+    const bool needsWaypoints = ship.task == ShipSetup::Task::Patrol
+                                || ship.task == ShipSetup::Task::Goto;
+    if (needsWaypoints == ship.waypoints.empty())
     {
-        fail(node, "task patrol and waypoints need each other");
+        fail(node, "task patrol or goto and waypoints need each other");
     }
     if (const YAML::Node turrets = node["turrets"])
     {

@@ -208,6 +208,27 @@ target_include_directories(
 )
 
 add_executable(
+    test-navigation
+    test/test-navigation.cpp
+)
+target_link_libraries(
+    test-navigation
+    PRIVATE
+    helper
+    ${TEST_LIBS}
+)
+target_include_directories(
+    test-navigation
+    PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/helper
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/networking
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ecs/systems
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/bitsery/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/glm
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/entt/src
+)
+
+add_executable(
     test-client-sync
     test/test-client-sync.cpp
     src/core/client/render/particle-system.cpp
@@ -284,6 +305,7 @@ include(GoogleTest)
 gtest_discover_tests(test-shelf-allocator)
 gtest_discover_tests(test-coll-sweep)
 gtest_discover_tests(test-collision)
+gtest_discover_tests(test-navigation)
 gtest_discover_tests(test-client-sync)
 gtest_discover_tests(test-world-setup)
 gtest_discover_tests(test-audio)

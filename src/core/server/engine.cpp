@@ -25,6 +25,7 @@
 #include <comp-struct.hpp>
 #include <comp-tag.hpp>
 #include <comp-turret.hpp>
+#include <debug-draw.hpp>
 #include <engine-impl.hpp>
 #include <net-shared.hpp>
 #include <objb-asteroid.hpp>
@@ -36,10 +37,10 @@
 #include <random>
 #include <server.hpp>
 #include <sys-ai.hpp>
-#include <debug-draw.hpp>
 #include <sys-collavoid.hpp>
 #include <sys-lifetime.hpp>
 #include <sys-phy.hpp>
+#include <sys-safety.hpp>
 #include <sys-turret.hpp>
 #include <thread>
 #include <version.hpp>
@@ -114,6 +115,7 @@ Engine::Engine(const sphy::CmdLinOptionsServer& options,
     };
 
     ecs::initCollAvoid(config);
+    ecs::initSafety(config);
     ecs::initCollisions(config);
 
     updThreads = std::clamp(updThreads, 1, 16);
@@ -132,6 +134,7 @@ void Engine::run()
     int i = 0;
     systems.registerSystem(ecs::sysLifetime, i += 10);
     systems.registerSystem(ecs::sysCollAvoid, i += 10);
+    systems.registerSystem(ecs::sysSafety, i += 10);
     systems.registerSystem(ecs::sysMoveCtrl, i += 10);
     systems.registerSystem(ecs::sysPhyThrust, i += 10);
     systems.registerSystem(ecs::sysPhysics, i += 10);
@@ -844,18 +847,14 @@ void Engine::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
                         entityTaskSystem->addTaskLast(
                             stackHandle,
                             ai::taskdata::Goto{
-                                .config = {.target = sectorCoords,
-                                           .allowedPosError = 10.0f,
-                                           .allowedRotError = 2.0f}});
+                                .config = {.target = {.pos = sectorCoords}}});
                     }
                     else
                     {
                         entityTaskSystem->addTaskReplaceAll(
                             stackHandle,
                             ai::taskdata::Goto{
-                                .config = {.target = sectorCoords,
-                                           .allowedPosError = 10.0f,
-                                           .allowedRotError = 2.0f}});
+                                .config = {.target = {.pos = sectorCoords}}});
                     }
                     ai->nextRunFrame = ptrHandle->frameCnt + 1;
                 }
