@@ -22,6 +22,19 @@ std::optional<float> calcTurretAimAngle(PtrHandle* ptrHandle,
                                         EntityId parent,
                                         entt::entity target);
 
+/**
+ * True if nothing else is hit before the target. The ship of the turret does
+ * not matter, its own shots fly through it.
+ * @param angle  of the turret, relative to trSelf
+ */
+bool isLineOfFireFree(PtrHandle* ptrHandle,
+                      world::Sector* sector,
+                      const gobj::mdata::Turret& turretData,
+                      const Transform& trSelf,
+                      float angle,
+                      EntityId parent,
+                      entt::entity target);
+
 void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle);
 
 const System sysTurret = {.name = "sysTurret",

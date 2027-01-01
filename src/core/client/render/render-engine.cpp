@@ -171,6 +171,10 @@ bool RenderEngine::initPre()
     }
 
     starParallax.setSpeed(CFG_FLOAT(config, 0.12f, "gfx", "star-parallax"));
+    spaceDustStrength =
+        std::clamp(CFG_FLOAT(config, 1.0f, "gfx", "space-dust"), 0.0f, 2.0f);
+    spaceDustSize =
+        std::max(CFG_FLOAT(config, 6000.0f, "gfx", "space-dust-size"), 10.0f);
 
     maxTexPerDrawCall =
         CFG_INT(config, 1024.0f, "gfx", "max-tex-per-draw-call");
@@ -242,6 +246,15 @@ bool RenderEngine::initPre()
             bgfx::createUniform("u_starOffset", bgfx::UniformType::Vec4);
     }
 
+    if (!bgfx::isValid(u_dust))
+    {
+        static_assert(SpaceDust::kNumBack <= 3 && SpaceDust::kNumFront <= 3);
+        u_dust =
+            bgfx::createUniform("u_dust",
+                                bgfx::UniformType::Vec4,
+                                3 * SpaceDust::kVec4PerLayer);
+    }
+
     if (!bgfx::isValid(u_grid))
     {
         u_grid = bgfx::createUniform("u_grid", bgfx::UniformType::Vec4);
@@ -299,6 +312,13 @@ bool RenderEngine::initPost()
     if (!shaderHandleParticle.isValid())
     {
         LG_E("Could not load particle shader");
+        shutdown();
+    }
+    shaderHandleDustBack = getShaderHandle("dustback");
+    shaderHandleDustFront = getShaderHandle("dustfront");
+    if (!shaderHandleDustBack.isValid() || !shaderHandleDustFront.isValid())
+    {
+        LG_E("Could not load space dust shaders");
         shutdown();
     }
     return true;
@@ -538,9 +558,10 @@ void RenderEngine::updateWorldView(float dt)
 
     // The camera position jumps at sector borders, the global position does not
     const double sectorSize = worldShape ? worldShape->sectorSize : 0.0;
-    starParallax.update({sectorOffsetX * sectorSize + worldCameraX,
-                         sectorOffsetY * sectorSize + worldCameraY},
-                        winWidth / pxPerMeter);
+    cameraGlobal = {sectorOffsetX * sectorSize + worldCameraX,
+                    sectorOffsetY * sectorSize + worldCameraY};
+    metersPerPixel = 1.0f / pxPerMeter;
+    starParallax.update(cameraGlobal, winWidth / pxPerMeter);
 
     float scaleMtx[16];
     float transMtx[16];
@@ -765,6 +786,11 @@ void RenderEngine::cleanupAll()
         bgfx::destroy(u_starOffset);
         u_starOffset = BGFX_INVALID_HANDLE;
     }
+    if (bgfx::isValid(u_dust))
+    {
+        bgfx::destroy(u_dust);
+        u_dust = BGFX_INVALID_HANDLE;
+    }
     if (bgfx::isValid(u_grid))
     {
         bgfx::destroy(u_grid);
@@ -881,6 +907,42 @@ void RenderEngine::endFrame()
 {
     changeRenderState(RenderState::Idle);
     bgfx::frame();
+}
+
+void RenderEngine::drawSpaceDust(bool front)
+{
+    const size_t first = front ? SpaceDust::kNumBack : 0;
+    const size_t num = front ? SpaceDust::kNumFront : SpaceDust::kNumBack;
+    const vec2 halfView =
+        screenToWorldRel({1.0f, 1.0f}) - screenToWorldRel({0.0f, 0.0f});
+
+    std::array<SpaceDust::Uniform, 3> layers{};
+    bool visible = false;
+    for (size_t i = 0; i < num; ++i)
+    {
+        layers[i] = SpaceDust::calcLayer(first + i,
+                                         cameraGlobal,
+                                         halfView,
+                                         metersPerPixel,
+                                         frameTime,
+                                         spaceDustStrength,
+                                         spaceDustSize);
+        visible |= layers[i].view.z > 0.0f;
+    }
+    if (!visible)
+    {
+        return;
+    }
+    changeRenderState(RenderState::DrawFullScreenTriangles);
+    bgfx::setUniform(
+        u_dust, layers.data(), 3 * SpaceDust::kVec4PerLayer);
+    bgfx::setVertexBuffer(0, vbhFullScreenTriangles);
+    bgfx::setIndexBuffer(ibhFullScreenTriangles);
+    bgfx::setState(BGFX_STATE_WRITE_RGB
+                   | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
+                                           BGFX_STATE_BLEND_INV_SRC_ALPHA));
+    const auto shader = front ? shaderHandleDustFront : shaderHandleDustBack;
+    bgfx::submit(kWorldView, compiledShaderLib.getItem(shader)->getHandle());
 }
 
 void RenderEngine::drawFullScreenTriangles(bgfx::ViewId viewId,

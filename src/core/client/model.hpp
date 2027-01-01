@@ -358,13 +358,14 @@ class Model
     struct ActiveThruster
     {
         game_entity entity;
-        const ecs::AnchorFixed& anchor;
+        uint32_t nozzle;  // 0: of the module, others: reverse thrust
+        vec2 pos;         // exhaust point, relative to the ship
+        float rot;        // relative to the ship, the fire goes to -y
+        float scale;      // of the fire
         const gobj::mdata::ThrusterFire& fire;
-        const gobj::SfxRef& sfx;
-        float level;  // thrust, 0..1
+        const gobj::SfxRef* sfx;  // nullptr: no own sound
+        float level;              // thrust, 0..1
     };
-    /** Position of the exhaust point relative to the ship, in world axes */
-    static vec2 getExhaustOffset(const ActiveThruster& thruster, float shipRot);
     /** Calls clb(const ActiveThruster&) for all thrusters, also without thrust */
     template <class F>
     void visitThrusters(const ecs::Hull& hull,

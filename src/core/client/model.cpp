@@ -247,7 +247,7 @@ void Model::handleGameEvents(bitsery::Deserializer<InputAdapter>& cmddes,
 
 void Model::processEvent(const event::Event& ev)
 {
-    // todo: effects, hits are only logged for now
+    // todo: effects, the start and stop of beam hits are not used yet
     const long delayMs = (rendertime - ev.time) / 1000;
     // Many old events are processed at once if the render time jumps, e.g.
     // when leaving the map
@@ -258,51 +258,12 @@ void Model::processEvent(const event::Event& ev)
             using T = std::decay_t<decltype(d)>;
             if constexpr (std::is_same_v<T, event::ProjectileHit>)
             {
-                LG_I(
-                    "Event: projectile {} hit entity {} in sector {}, "
-                    "pos: ({}, {}), vel: ({}, {}), time: {} (+{} ms)",
-                    d.handle,
-                    d.hitEntity.toGenericHandle32(),
-                    ev.sectorId,
-                    d.pos.x,
-                    d.pos.y,
-                    d.vel.x,
-                    d.vel.y,
-                    ev.time,
-                    delayMs);
                 const auto* proj = modManager->getProjectileLib().getItem(
                     gobj::ProjectileHandle(d.proj));
                 if (proj && playSounds)
                 {
                     playSfx(proj->sfxImpact, ev.sectorId, d.pos);
                 }
-            }
-            else if constexpr (std::is_same_v<T, event::BeamHitStart>)
-            {
-                LG_I(
-                    "Event: beam {} started to hit entity {} in sector {}, "
-                    "pos: ({}, {}), time: {} (+{} ms)",
-                    d.handle,
-                    d.hitEntity.toGenericHandle32(),
-                    ev.sectorId,
-                    d.pos.x,
-                    d.pos.y,
-                    ev.time,
-                    delayMs);
-            }
-            else if constexpr (std::is_same_v<T, event::BeamHitStop>)
-            {
-                LG_I(
-                    "Event: beam {} stopped to hit entity {} in sector {}, "
-                    "pos: ({}, {}), duration: {} ms, time: {} (+{} ms)",
-                    d.handle,
-                    d.hitEntity.toGenericHandle32(),
-                    ev.sectorId,
-                    d.pos.x,
-                    d.pos.y,
-                    (ev.time - d.startTime) / 1000,
-                    ev.time,
-                    delayMs);
             }
             else if constexpr (std::is_same_v<T, event::Collision>)
             {
@@ -450,21 +411,19 @@ void Model::updateBeamSounds()
                   });
 }
 
-vec2 Model::getExhaustOffset(const ActiveThruster& thruster, float shipRot)
-{
-    return smath::rotateVec2(
-        thruster.anchor.pos
-            + smath::rotateVec2(thruster.fire.exhaust, thruster.anchor.rot),
-        shipRot);
-}
-
 template <class F>
 void Model::visitThrusters(const ecs::Hull& hull,
                            const ecs::PhyThrust& phyThrust,
                            const vec2& thrust,
                            F&& clb)
 {
+    // Size of the fire for reverse thrust compared to the main thruster
+    constexpr float reverseScale = 0.5f;
+
     auto& reg = clientRegistry.getRegistry();
+    const auto* hullItem =
+        modManager->getHullLib().getItem(gobj::HullHandle(hull.hullHandle));
+    bool hasReverse = false;
     for (const auto& modRef : hull.modules)
     {
         const game_entity entity = clientRegistry.getEntity(modRef.entityId);
@@ -484,26 +443,57 @@ void Model::visitThrusters(const ecs::Hull& hull,
         }
         // Local direction in which the thruster pushes the ship
         const vec2 push = smath::rotateVec2(vec2(0.0f, 1.0f), anchor->rot);
+        const auto visitModule = [&](const gobj::mdata::ThrusterFire& fire,
+                                     const gobj::SfxRef& sfx,
+                                     float level)
+        {
+            clb(ActiveThruster{
+                entity,
+                0,
+                anchor->pos + smath::rotateVec2(fire.exhaust, anchor->rot),
+                anchor->rot,
+                1.0f,
+                fire,
+                &sfx,
+                level});
+        };
         if (const auto* main =
                 std::get_if<gobj::mdata::MainThruster>(&item->data))
         {
-            clb(ActiveThruster{entity,
-                               *anchor,
-                               main->fire,
-                               main->sfxThrust,
-                               gfx::calcNozzleThrust(
-                                   thrust.y, phyThrust.thrustMainMax, push.y)});
+            visitModule(main->fire,
+                        main->sfxThrust,
+                        gfx::calcNozzleThrust(
+                            thrust.y, phyThrust.thrustMainMax, push.y));
+            // The main thrusters share the exits at the front for braking
+            if (!hullItem || hasReverse || push.y < 0.3f)
+            {
+                continue;
+            }
+            hasReverse = true;
+            const float reverse = gfx::calcNozzleThrust(
+                thrust.y, phyThrust.thrustMainMax, -push.y);
+            uint32_t nozzle = 0;
+            for (const vec2& pos : hullItem->reverseExhausts)
+            {
+                // One sound for all of them
+                const auto* sfx = nozzle == 0 ? &main->sfxThrust : nullptr;
+                clb(ActiveThruster{entity,
+                                   ++nozzle,
+                                   pos,
+                                   M_PIf,
+                                   reverseScale,
+                                   main->fire,
+                                   sfx,
+                                   reverse});
+            }
         }
         else if (const auto* maneuver =
                      std::get_if<gobj::mdata::ManeuverThruster>(&item->data))
         {
-            clb(ActiveThruster{
-                entity,
-                *anchor,
-                maneuver->fire,
-                maneuver->sfxThrust,
-                gfx::calcNozzleThrust(
-                    thrust.x, phyThrust.thrustManeuverMax, push.x)});
+            visitModule(maneuver->fire,
+                        maneuver->sfxThrust,
+                        gfx::calcNozzleThrust(
+                            thrust.x, phyThrust.thrustManeuverMax, push.x));
         }
     }
 }
@@ -547,16 +537,17 @@ void Model::updateThrusterSounds()
                 thrust.thrust,
                 [&](const ActiveThruster& thruster)
                 {
-                    if (thruster.level < 0.02f || !thruster.sfx.sfx.isValid())
+                    if (thruster.level < 0.02f || !thruster.sfx
+                        || !thruster.sfx->sfx.isValid())
                     {
                         return;
                     }
                     const glm::dvec2 pos = toGlobalPos(
                         clitr.sectorId,
                         clitr.tr.pos
-                            + getExhaustOffset(thruster, clitr.tr.rot));
+                            + smath::rotateVec2(thruster.pos, clitr.tr.rot));
                     float loudness = audio.getLoudness(pos)
-                                     * thruster.sfx.volume * thruster.level;
+                                     * thruster.sfx->volume * thruster.level;
                     if (loudness <= 0.0f)
                     {
                         return;
@@ -570,7 +561,7 @@ void Model::updateThrusterSounds()
                                           thruster.entity,
                                           {.target = thruster.level,
                                            .pos = pos,
-                                           .sfx = &thruster.sfx}});
+                                           .sfx = thruster.sfx}});
                 });
         });
     const size_t num = std::min(candidates.size(), maxThrusterSounds);
@@ -1719,20 +1710,22 @@ void Model::updateThrusterFire(const ecs::Hull& hull,
                    thrust,
                    [&](const ActiveThruster& thruster)
                    {
-                       const float rot = transform.tr.rot + thruster.anchor.rot;
+                       const float rot = transform.tr.rot + thruster.rot;
                        const vec2 pos =
                            transform.tr.pos
-                           + getExhaustOffset(thruster, transform.tr.rot);
+                           + smath::rotateVec2(thruster.pos, transform.tr.rot);
+                       const float width = thruster.fire.width * thruster.scale;
                        thrusterFire.update(
-                           entt::to_integral(thruster.entity),
+                           (uint64_t(thruster.nozzle) << 32)
+                               | entt::to_integral(thruster.entity),
                            {.pos = toGlobalPos(transform.sectorId, pos),
                             .dir = smath::rotateVec2(vec2(0.0f, -1.0f), rot),
-                            .width = thruster.fire.width,
-                            .length = thruster.fire.length,
+                            .width = width,
+                            .length = thruster.fire.length * thruster.scale,
                             .colorABGR = thruster.fire.color,
                             .thrust = thruster.level},
                            dt,
-                           thruster.fire.width * zoom / 6.0f,
+                           width * zoom / 6.0f,
                            particles);
                    });
 }

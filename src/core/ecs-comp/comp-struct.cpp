@@ -1,3 +1,4 @@
+#include "asteroid-mining.hpp"
 #include "comp-struct.hpp"
 #include "comp-ident.hpp"
 #include "entt/entity/fwd.hpp"
@@ -64,7 +65,7 @@ void Asteroid::damage(PtrHandle* ptrHandle,
                       std::function<void(gobj::ItemHandle handle,
                                          uint32_t quantity)> harvestCallback)
 {
-    volume -= dmg;
+    const uint32_t units = mineVolume(volume, harvestProgress, dmg);
     gobj::Asteroid* asteroidData =
         ptrHandle->modManager->getAsteroidLib().getItem(
             gobj::AsteroidHandle(asteroidHandle));
@@ -78,8 +79,7 @@ void Asteroid::damage(PtrHandle* ptrHandle,
         {
             auto& fragment =
                 std::get<gobj::AsteroidFragmentdata>(asteroidData->content);
-            harvestProgress += dmg;
-            while (harvestProgress >= 10.0f)
+            for (uint32_t i = 0; i < units; ++i)
             {
                 const gobj::ItemHandle itemHandle =
                     pickCompositionItem(fragment.composition);
@@ -87,7 +87,6 @@ void Asteroid::damage(PtrHandle* ptrHandle,
                 {
                     harvestCallback(itemHandle, 10);
                 }
-                harvestProgress -= 10.0f;
             }
             break;
         }

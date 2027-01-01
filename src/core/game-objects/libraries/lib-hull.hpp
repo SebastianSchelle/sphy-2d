@@ -32,6 +32,9 @@ struct Hull
         0.0f};
     /** Built-in attitude torque limit (N·m); `internal-gyro-torque` in YAML. */
     float internalGyroTorque = 10000.0f;
+    /** Exits of the fire for reverse thrust, relative to the hull center [m].
+     * `reverse-exhausts` in YAML. */
+    vector<vec2> reverseExhausts;
 
     static Hull fromYaml(const YAML::Node& node,
                          const con::ItemLib<gobj::Textures>& texturesLib,

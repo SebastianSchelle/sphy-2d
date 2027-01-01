@@ -46,9 +46,8 @@ struct Beam
     vec2 point2;
     ecs::EntityId collExcept;
     gobj::BeamHandle beam;
-    // Currently hit entity and the server time [us] of the first contact
+    // Currently hit entity
     ecs::EntityId hitEntity = ecs::EntityId::Invalid();
-    long hitStartTime = 0;
     // Module library handle of the turret and the server time [us] when the
     // beam was switched on. Invalid for beams without turret (collectors).
     GenericHandle turret = {0, 0};

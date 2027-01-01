@@ -44,7 +44,6 @@ struct BeamHitStop
     GenericHandle beam;
     vec2 pos;  // last hit position
     ecs::EntityId hitEntity;
-    long startTime;  // time of the related BeamHitStart
 };
 
 /** A turret fired a projectile. Beams have BeamStart and BeamStop instead. */
@@ -124,8 +123,7 @@ EXT_DES(BeamHitStart, SER_EVENT_BEAM_HIT_START)
     SOBJ(o.handle);                                                            \
     SOBJ(o.beam);                                                              \
     SOBJ(o.pos);                                                               \
-    SOBJ(o.hitEntity);                                                         \
-    s.value8b(o.startTime);
+    SOBJ(o.hitEntity);
 EXT_SER(BeamHitStop, SER_EVENT_BEAM_HIT_STOP)
 EXT_DES(BeamHitStop, SER_EVENT_BEAM_HIT_STOP)
 

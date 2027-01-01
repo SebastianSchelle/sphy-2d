@@ -6135,6 +6135,20 @@ bool ModdingTools::saveHullDataToPath(const string& path)
     {
         hullNode["slots"] = slotSeq;
     }
+    // Not editable here, keep it from the existing file
+    try
+    {
+        const YAML::Node exhausts =
+            YAML::LoadFile(path)["hull"][key]["reverse-exhausts"];
+        if (exhausts)
+        {
+            hullNode["reverse-exhausts"] = exhausts;
+        }
+    }
+    catch (const YAML::Exception&)
+    {
+        // New file
+    }
 
     YAML::Node colEntry;
     if (!collider.empty())

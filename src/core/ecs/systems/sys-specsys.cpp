@@ -140,14 +140,11 @@ static inline void setBeamHit(PtrHandle* ptrHandle,
             event::BeamHitStop{.handle = handle.toGenericHandle(),
                                .beam = beam.beam.toGenericHandle(),
                                .pos = lastHitPos,
-                               .hitEntity = beam.hitEntity,
-                               .startTime = beam.hitStartTime});
+                               .hitEntity = beam.hitEntity});
     }
     beam.hitEntity = hitEntity;
-    beam.hitStartTime = 0;
     if (hitEntity != EntityId::Invalid())
     {
-        beam.hitStartTime = ptrHandle->simTime;
         pushLocalEvent(
             ptrHandle,
             sector,

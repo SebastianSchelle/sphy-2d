@@ -32,6 +32,10 @@ function(sphy_add_bgfx_shaders target_name)
         get_filename_component(_name "${_shader}" NAME_WE)
         set(_out "${ARG_OUTPUT_DIR}/${_name}.bin")
         string(SUBSTRING "${_name}" 0 1 _type)
+        # Also the files which are included by the shader
+        get_filename_component(_dir "${_shader}" DIRECTORY)
+        file(GLOB _includes CONFIGURE_DEPENDS "${_dir}/*.sc")
+        list(FILTER _includes EXCLUDE REGEX "/[fv]s_[^/]*$")
         add_custom_command(
             OUTPUT "${_out}"
             COMMAND "${_shaderc}"
@@ -41,7 +45,7 @@ function(sphy_add_bgfx_shaders target_name)
                 --type "${_type}"
                 --profile "${_profile}"
                 -i "${ARG_BGFX_DIR}/bgfx/src"
-            DEPENDS "${_shader}"
+            DEPENDS "${_shader}" ${_includes}
             COMMENT "Compiling shader ${_name} (${_platform}/${_profile})"
             VERBATIM)
         list(APPEND _outputs "${_out}")

@@ -1,4 +1,5 @@
 #include "aabb-tree.hpp"
+#include "asteroid-mining.hpp"
 #include "coll-solver.hpp"
 #include <gtest/gtest.h>
 #include <random>
@@ -320,4 +321,34 @@ TEST(AabbTree, CallbackMayChangeTree)
                    });
         ASSERT_EQ(found, expected);
     }
+}
+
+TEST(Mining, SmallDamageAddsUp)
+{
+    // 0.0008 per tick would vanish in such a large volume
+    float volume = 100000.0f;
+    float progress = 0.0f;
+    uint32_t units = 0;
+    for (int i = 0; i < 50000; ++i)
+    {
+        units += ecs::mineVolume(volume, progress, 0.0008f);
+    }
+    EXPECT_NEAR(float(units) * 10.0f + progress, 40.0f, 0.1f);
+    EXPECT_FLOAT_EQ(volume, 100000.0f - 10.0f * float(units));
+}
+
+TEST(Mining, Destroyed)
+{
+    float volume = 25.0f;
+    float progress = 0.0f;
+    EXPECT_EQ(ecs::mineVolume(volume, progress, 24.0f), 2u);
+    EXPECT_GT(volume, 0.0f);
+    EXPECT_EQ(ecs::mineVolume(volume, progress, 1.5f), 0u);
+    EXPECT_EQ(volume, 0.0f);
+
+    // Much more damage than volume
+    volume = 25.0f;
+    progress = 0.0f;
+    EXPECT_EQ(ecs::mineVolume(volume, progress, 1e6f), 3u);
+    EXPECT_EQ(volume, 0.0f);
 }

@@ -3,6 +3,7 @@
 #include <event-queue.hpp>
 #include <gtest/gtest.h>
 #include <obj-pool-client.hpp>
+#include <space-dust.hpp>
 #include <star-parallax.hpp>
 #include <thruster-fire.hpp>
 
@@ -134,8 +135,7 @@ TEST(GameEvent, SerializeMultiple)
                        .data = event::BeamHitStop{.handle = {70000, 2},
                                                   .beam = {3, 4},
                                                   .pos = {1.0f, 2.0f},
-                                                  .hitEntity = {5, 6},
-                                                  .startTime = 99}});
+                                                  .hitEntity = {5, 6}}});
     event::writeEvent(ser,
                       {.time = 5,
                        .sectorId = 8,
@@ -182,7 +182,7 @@ TEST(GameEvent, SerializeMultiple)
     event::Event ev;
     ASSERT_TRUE(event::readEvent(des, ev));
     EXPECT_EQ(ev.time, 123456789012);
-    EXPECT_EQ(std::get<event::BeamHitStop>(ev.data).startTime, 99);
+    EXPECT_EQ(std::get<event::BeamHitStop>(ev.data).hitEntity.index, 5u);
     EXPECT_EQ(std::get<event::BeamHitStop>(ev.data).handle.idx, 70000u);
     ASSERT_TRUE(event::readEvent(des, ev));
     EXPECT_EQ(ev.sectorId, 8u);
@@ -250,6 +250,60 @@ TEST(StarParallax, ZoomDoesNotMoveStars)
     EXPECT_EQ(stars.getOffset(), offset);
 }
 
+constexpr float kCloudSize = 6000.0f;
+constexpr double kColorCell = kCloudSize * gfx::SpaceDust::kColorSize;
+
+/** Position of the clouds in the world [m], without the repetition */
+static double cloudPos(const gfx::SpaceDust::Uniform& layer)
+{
+    return (double(layer.color.x) + double(layer.color.z))
+           * kColorCell;
+}
+
+TEST(SpaceDust, PreciseAndContinuousFarAway)
+{
+    const auto at = [](double x)
+    {
+        return gfx::SpaceDust::calcLayer(
+            0, {x, -x}, {100.0f, 50.0f}, 0.1f, 0.0, 1.0f, kCloudSize);
+    };
+    for (const double start : {0.0, 1e7, -1e7})
+    {
+        for (int i = 0; i < 20000; ++i)
+        {
+            const double x = start + i * 0.5;
+            const auto a = at(x);
+            EXPECT_GE(a.color.x, 0.0f);
+            EXPECT_LT(a.color.x, gfx::SpaceDust::kPeriod);
+            double step = cloudPos(at(x + 0.5)) - cloudPos(a);
+            const double period =
+                gfx::SpaceDust::kPeriod * kColorCell;
+            step -= period * std::round(step / period);
+            ASSERT_NEAR(step, 0.5, 0.01) << x;
+        }
+    }
+}
+
+TEST(SpaceDust, NearLayersMoveFasterAndNoneIfTiny)
+{
+    float lastView = 1e9f;
+    for (size_t i = 0; i < gfx::SpaceDust::kLayers.size(); ++i)
+    {
+        const auto layer = gfx::SpaceDust::calcLayer(
+            i, {0.0, 0.0}, {100.0f, 50.0f}, 0.1f, 0.0, 1.0f, kCloudSize);
+        // Less of the world is visible: faster on the screen
+        EXPECT_LT(layer.view.x, lastView);
+        EXPECT_GT(layer.view.z, 0.0f);
+        lastView = layer.view.x;
+        const bool isFront = i >= gfx::SpaceDust::kNumBack;
+        EXPECT_EQ(gfx::SpaceDust::kLayers[i].depth > 1.0f, isFront);
+        EXPECT_EQ(gfx::SpaceDust::calcLayer(
+                      i, {0.0, 0.0}, {1e7f, 5e6f}, 1e4f, 0.0, 1.0f, kCloudSize)
+                      .view.z,
+                  0.0f);
+    }
+}
+
 static gfx::Particle particleAt(glm::dvec2 pos, glm::vec2 vel, float life)
 {
     return {.pos = pos,
@@ -288,7 +342,7 @@ TEST(Particles, MoveAndDie)
 
 TEST(ThrusterFire, OnlyThrustersWhichPushIntoTheDirection)
 {
-    // Main axis: no fire for braking
+    // Main axis: braking uses the exits at the front of the hull
     EXPECT_FLOAT_EQ(gfx::calcNozzleThrust(50.0f, 100.0f, 1.0f), 0.5f);
     EXPECT_FLOAT_EQ(gfx::calcNozzleThrust(-50.0f, 100.0f, 1.0f), 0.0f);
     // Maneuver axis: one side each

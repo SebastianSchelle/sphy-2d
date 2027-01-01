@@ -199,6 +199,7 @@ target_link_libraries(
 target_include_directories(
     test-collision
     PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ecs-comp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/helper
     ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/networking
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ecs/systems

@@ -449,6 +449,7 @@ void MainWindow::renderUniverse()
     renderEngine.getViewportRect(viewportRect);
     renderEngine.drawFullScreenTriangles(
         0, renderEngine.getShaderHandle("distantstars"));
+    renderEngine.drawSpaceDust(false);
     // renderEngine.drawDebugCheckerboard(
     //     0, renderEngine.getShaderHandle("debuggrid"), 50.0f, 0.02f);
     switch (renderEngine.getViewMode())
@@ -466,6 +467,7 @@ void MainWindow::renderUniverse()
             break;
     }
     renderEngine.flushQueuedTexRects();
+    renderEngine.drawSpaceDust(true);
 }
 
 void MainWindow::renderAtlasDebug(bool /*mouseOverUi*/)

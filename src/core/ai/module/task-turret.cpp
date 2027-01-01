@@ -72,7 +72,7 @@ bool Turret::findBestTarget(TaskFunArgs* args,
                     turretData,
                 };
                 float score = scoreFunction(scoreArgs);
-                if (score > 0.0f)
+                if (score > 0.0f && score < bestTarget.score)
                 {
                     // Skip targets the turret can not rotate to
                     const auto aimAngle =
@@ -89,11 +89,19 @@ bool Turret::findBestTarget(TaskFunArgs* args,
                     {
                         return;
                     }
-                    if (score < bestTarget.score)
+                    // Do not hit something else instead, e.g. other ships
+                    if (!ecs::isLineOfFireFree(args->ptrHandle,
+                                               args->sector,
+                                               turretData,
+                                               *transform,
+                                               *aimAngle,
+                                               module->parent,
+                                               entity))
                     {
-                        bestTarget.entityId = reg->get<ecs::EntityId>(entity);
-                        bestTarget.score = score;
+                        return;
                     }
+                    bestTarget.entityId = reg->get<ecs::EntityId>(entity);
+                    bestTarget.score = score;
                     hit = true;
                 }
             }

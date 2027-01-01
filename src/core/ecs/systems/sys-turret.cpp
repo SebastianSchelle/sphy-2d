@@ -21,6 +21,7 @@ namespace ecs
 {
 
 constexpr float kAngleErrorThreshold = 2.0f * M_PIf / 180.0f;
+constexpr float kLineMargin = 4.0f;  // line of fire to other ships [m]
 
 static inline float aimToTarget(const Transform& trSelf, const vec2& tgtPos)
 {
@@ -130,6 +131,144 @@ std::optional<float> calcTurretAimAngle(PtrHandle* ptrHandle,
     return atan2f(-dir.x, dir.y) - trSelf.rot;
 }
 
+/** Time until a shot hits the collider, both keep their velocity */
+static std::optional<float> calcShotHitTime(const entt::registry& reg,
+                                            PtrHandle* ptrHandle,
+                                            const vec2& origin,
+                                            const vec2& shotVel,
+                                            entt::entity entity,
+                                            float maxTime)
+{
+    const auto* collider = reg.try_get<Collider>(entity);
+    const auto* tr = reg.try_get<Transform>(entity);
+    const auto* trCache = reg.try_get<TransformCache>(entity);
+    if (!collider || !tr || !trCache)
+    {
+        return std::nullopt;
+    }
+    const auto* vertices =
+        collider->getVertices(&ptrHandle->modManager->getColliderLib());
+    if (!vertices)
+    {
+        return std::nullopt;
+    }
+    // In the space of the collider
+    const vec2 localOrigin =
+        smath::rotateVec2(origin - tr->pos, -trCache->s, trCache->c);
+    const vec2 localVel = smath::rotateVec2(shotVel, -trCache->s, trCache->c);
+    float time;
+    vec2 point;
+    if (!sat2d::rayVsConvex(
+            localOrigin, localVel, maxTime, *vertices, time, point))
+    {
+        return std::nullopt;
+    }
+    return time;
+}
+
+bool isLineOfFireFree(PtrHandle* ptrHandle,
+                      world::Sector* sector,
+                      const gobj::mdata::Turret& turretData,
+                      const Transform& trSelf,
+                      float angle,
+                      EntityId parent,
+                      entt::entity target)
+{
+    const auto& reg = *sector->getRegistry()->getRegistry();
+    const auto* trTarget = reg.try_get<Transform>(target);
+    if (!trTarget)
+    {
+        return false;
+    }
+    const float rot = trSelf.rot + angle;
+    const float s = sinf(rot);
+    const float c = cosf(rot);
+    vec2 origin = trSelf.pos;
+    if (!turretData.barrelExits.empty())
+    {
+        origin += smath::rotateVec2(turretData.barrelExits[0], s, c);
+    }
+    // Beams arrive at once: 1 m/s, so the time is the distance
+    vec2 shotVel = smath::rotateVec2(vec2(0.0f, 1.0f), s, c);
+    const auto* projectile =
+        std::get_if<gobj::mdata::Turret::ProjectileData>(&turretData.data);
+    if (projectile)
+    {
+        shotVel = shotVel * projectile->exitSpeed
+                  + getEntityVel(
+                      ptrHandle, sector->getRegistry()->getRegistry(), parent);
+    }
+    const auto relativeVel = [&](entt::entity entity)
+    {
+        const auto* phy = reg.try_get<PhysicsBody>(entity);
+        return projectile && phy ? shotVel - phy->vel : shotVel;
+    };
+
+    // Until the target is hit, or up to its center if it is missed
+    const vec2 targetVel = relativeVel(target);
+    const float centerTime = glm::distance(origin, trTarget->pos)
+                             / std::max(glm::length(targetVel), 1e-3f);
+    const float maxTime =
+        calcShotHitTime(
+            reg, ptrHandle, origin, targetVel, target, centerTime * 1.5f)
+            .value_or(centerTime);
+
+    const auto parentSlot = ptrHandle->registryMapping->getEntity(parent);
+    con::AABB area{.lower = origin, .upper = origin};
+    area = area.sweep(shotVel, maxTime);
+    area.fatten(kLineMargin);
+    if (projectile)
+    {
+        // Others may fly into the line until the projectile is there
+        constexpr float maxOtherSpd = 50.0f;
+        area.fatten(std::min(maxOtherSpd * maxTime, turretData.range));
+    }
+    bool isFree = true;
+    sector->queryBroadphase(
+        area,
+        [&](const world::BpUserData& data)
+        {
+            if (!isFree || data.type != world::BpUserType::Ecs)
+            {
+                return;
+            }
+            const auto other = data.data.ent;
+            if (other == target
+                || (parentSlot && parentSlot->sectorId == sector->getId()
+                    && parentSlot->entity == other))
+            {
+                return;
+            }
+            // Ships may change their velocity, so keep a distance to them
+            const auto* collider = reg.try_get<Collider>(other);
+            const bool isAsteroid =
+                collider && collider->colliderType == CollisionLayer::Asteroid;
+            const vec2 vel = relativeVel(other);
+            for (const float offset : {0.0f, -kLineMargin, kLineMargin})
+            {
+                isFree = isFree
+                         && !calcShotHitTime(reg,
+                                             ptrHandle,
+                                             origin + offset * vec2(c, s),
+                                             vel,
+                                             other,
+                                             maxTime);
+                if (isAsteroid)
+                {
+                    break;
+                }
+            }
+        });
+    return isFree;
+}
+
+/** Projectile turrets only shoot if they are reloaded */
+static bool isReadyToFire(const Turret& turret)
+{
+    const auto* projectile = std::get_if<Turret::ProjectileData>(&turret.data);
+    return !projectile || projectile->reloadTimer <= 0.0f;
+}
+
 void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
 {
     auto* reg = sector->getRegistry()->getRegistry();
@@ -177,7 +316,7 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                             std::get<Turret::EntityData>(turret.aimData);
                         auto slot = ptrHandle->registryMapping->getEntity(
                             entityData.entityId);
-                        if (!slot)
+                        if (!slot || slot->sectorId != sector->getId())
                         {
                             turret.aimMode = Turret::AimMode::None;
                             turret.fireMode = Turret::FireMode::None;
@@ -205,6 +344,19 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                                         fabsf(smath::angleError(
                                             tgtAngle, turret.currentAngle))
                                         < kAngleErrorThreshold;
+                                    // Others could be in the way by now
+                                    if (turret.isFiring
+                                        && isReadyToFire(turret))
+                                    {
+                                        turret.isFiring = isLineOfFireFree(
+                                            ptrHandle,
+                                            sector,
+                                            libTurretData,
+                                            transform,
+                                            turret.currentAngle,
+                                            module.parent,
+                                            slot->entity);
+                                    }
                                     break;
                                 default:
                                     break;

@@ -11,6 +11,7 @@
 #include <particle-system.hpp>
 #include <shader.hpp>
 #include <spine-integration.hpp>
+#include <space-dust.hpp>
 #include <star-parallax.hpp>
 #include <texture.hpp>
 #include <vertex-defines.hpp>
@@ -309,6 +310,8 @@ class RenderEngine
                   uint32_t seed);
     /** Light, drawn below ships and asteroids */
     void drawParticles(const std::vector<ParticleInstance>& particles);
+    /** Dust clouds of the world, below or above all objects */
+    void drawSpaceDust(bool front);
     void drawFullScreenTriangles(bgfx::ViewId viewId,
                                  ShaderHandle shaderHandle);
     void drawBlueprintGridBackground(bgfx::ViewId viewId,
@@ -385,6 +388,7 @@ class RenderEngine
     bgfx::UniformHandle u_atlasPos = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_time = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_starOffset = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle u_dust = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_grid = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_transform = BGFX_INVALID_HANDLE;
 
@@ -394,6 +398,8 @@ class RenderEngine
     ShaderHandle shaderHandleTexRect = ShaderHandle::Invalid();
     ShaderHandle shaderHandleBeam = ShaderHandle::Invalid();
     ShaderHandle shaderHandleParticle = ShaderHandle::Invalid();
+    ShaderHandle shaderHandleDustBack = ShaderHandle::Invalid();
+    ShaderHandle shaderHandleDustFront = ShaderHandle::Invalid();
     TextureHandle textureHandleFallback = TextureHandle::Invalid();
 
     tim::Timepoint startTime;
@@ -444,6 +450,11 @@ class RenderEngine
     int32_t activeSectorX = 0;
     int32_t activeSectorY = 0;
     StarParallax starParallax;
+    float spaceDustStrength = 1.0f;
+    float spaceDustSize = 6000.0f;  // [m]
+    // Of the current frame
+    glm::dvec2 cameraGlobal = {0.0, 0.0};
+    float metersPerPixel = 1.0f;
 
     bgfx::InstanceDataBuffer idbTex;
     size_t maxTexPerDrawCall = 1024;
