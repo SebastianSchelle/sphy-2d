@@ -128,6 +128,30 @@ inline float calcThrustEffect(const vec2& thrust,
     return std::clamp((fadeEnd - part) / (fadeEnd - fadeStart), 0.0f, 1.0f);
 }
 
+/**
+ * Takes away the part of a thrust which would make the ship faster than maxSpd.
+ * What is needed to hold the speed against the drag stays. So the speed gets to
+ * the limit smoothly, the thrust is not switched on and off there.
+ */
+inline vec2 limitThrust(const vec2& thrust,
+                        const vec2& vel,
+                        float mass,
+                        float maxSpd,
+                        float linDrag,
+                        float dt)
+{
+    const float spd = glm::length(vel);
+    if (spd < 1e-3f || dt <= 0.0f)
+    {
+        return thrust;
+    }
+    const vec2 dir = vel / spd;
+    const float along = glm::dot(thrust, dir);
+    const float allowed =
+        std::max(0.0f, mass * ((maxSpd - spd) / dt + linDrag * spd));
+    return along > allowed ? thrust - (along - allowed) * dir : thrust;
+}
+
 /** Everything which is needed to follow a moving object */
 struct FollowLeg
 {
@@ -157,6 +181,39 @@ inline vec2 calcFollowVel(const FollowLeg& leg, const vec2& maxAcc)
         spd = -std::min(calcHaltSpeed(-gap - deadband, acc), maxBackOffSpd);
     }
     const vec2 want = leg.targetVel + spd * dir;
+    const float wantSpd = glm::length(want);
+    return wantSpd > leg.maxSpd ? want * (leg.maxSpd / wantSpd) : want;
+}
+
+/**
+ * Desired velocity while fighting: stays at the distance and circles around the
+ * target, or nearly stands still.
+ * @param band      no correction of the distance within dist +- band [m]
+ * @param orbitSpd  positive: counter-clockwise, 0: does not circle [m/s]
+ */
+inline vec2 calcStanceVel(const FollowLeg& leg,
+                          float band,
+                          float orbitSpd,
+                          const vec2& maxAcc)
+{
+    const float dist = glm::length(leg.toTarget);
+    const vec2 dir = dist > 1e-3f ? leg.toTarget / dist : vec2(0.0f, 1.0f);
+    const float gap = dist - leg.dist;
+    const float spd =
+        calcHaltSpeed(std::fabs(gap) - band, accAlong(dir, maxAcc));
+    vec2 want = std::copysign(spd, gap) * dir;
+    if (orbitSpd != 0.0f)
+    {
+        want += leg.targetVel + orbitSpd * vec2(-dir.y, dir.x);
+    }
+    else
+    {
+        // Only follows as far as needed to stay in the band
+        const float away = glm::dot(leg.targetVel, dir);
+        const float part = std::clamp(
+            2.0f * std::fabs(gap) / std::max(band, 1e-3f) - 1.0f, 0.0f, 1.0f);
+        want += away * gap > 0.0f ? part * away * dir : vec2(0.0f, 0.0f);
+    }
     const float wantSpd = glm::length(want);
     return wantSpd > leg.maxSpd ? want * (leg.maxSpd / wantSpd) : want;
 }

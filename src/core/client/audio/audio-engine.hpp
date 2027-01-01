@@ -56,6 +56,10 @@ class AudioEngine
     /** Stereo sound without position, repeated until it is stopped */
     VoiceId
     playAmbience(gobj::SfxHandle sfx, float volume = 1.0f, bool loop = true);
+    /** Stereo, e.g. radio messages */
+    VoiceId playVoice(gobj::SfxHandle sfx, float volume = 1.0f);
+    /** One time, see MusicPlayer */
+    VoiceId playMusic(const SoundPtr& sound, float fadeInSec);
     /** Fades out, does nothing if the sound has already ended */
     void stop(VoiceId voice, float fadeSec = 0.05f);
     void stopBus(Bus bus, float fadeSec = 0.05f);
@@ -66,6 +70,11 @@ class AudioEngine
     float getLoudness(const glm::dvec2& pos) const;
     /** Has to be called every frame. halfViewWidth: in world units */
     void setCamera(const glm::dvec2& pos, float halfViewWidth);
+    /** False without an output device */
+    bool isRunning() const
+    {
+        return device != nullptr;
+    }
     void setMasterVolume(float volume);
     void setBusVolume(Bus bus, float volume);
 

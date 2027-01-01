@@ -60,6 +60,7 @@ static void readFollowTarget(MoveCtrl::Follow& follow,
     if (transform)
     {
         follow.pos = {.pos = sector->getCoords(), .sectorPos = transform->pos};
+        follow.rot = transform->rot;
         // Nothing moves in inactive sectors
         follow.vel = physicsBody && sector->isActive() ? physicsBody->vel
                                                        : vec2(0.0f, 0.0f);
@@ -279,9 +280,19 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                     const vec2 maxAcc = vec2(phyThrust.thrustManeuverMax,
                                              phyThrust.thrustMainMax)
                                         / physicsBody.mass;
-                    const vec2 toTarget = toLocal(follow.pos);
+                    // A slot of a formation can be outside of the world
+                    const auto goal =
+                        follow.slot ? ptrHandle->world->translateOOBCoords(
+                                          follow.getGoal())
+                                    : follow.pos;
+                    const vec2 toTarget = toLocal(goal);
                     const vec2 toTargetWorld = d_w;
-                    if (d_l_mag > 1e-2f)
+                    follow.goalVel = follow.vel;
+                    if (follow.slot)
+                    {
+                        moveCtrl.spPos = goal;
+                    }
+                    else if (d_l_mag > 1e-2f)
                     {
                         // Also used by the collision avoidance
                         moveCtrl.spPos = {.pos = follow.pos.pos,
@@ -289,23 +300,65 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                                               follow.pos.sectorPos
                                               - d_w / d_l_mag * follow.dist};
                     }
+                    const nav::FollowLeg leg{
+                        .toTarget = toTarget,
+                        .targetVel = smath::rotateVec2(follow.vel, -s, c),
+                        .dist = follow.slot ? 0.0f : follow.dist,
+                        .maxSpd = phyThrust.maxSpd,
+                        .blocked = moveCtrl.blockedRadius};
+                    vec2 stanceVel(0.0f, 0.0f);
+                    if (follow.stance)
+                    {
+                        // Flies there forwards, starts to turn when it arrives
+                        const float enter = follow.dist + follow.stance->band;
+                        const float dist = glm::length(toTarget);
+                        follow.inStance =
+                            dist < (follow.inStance ? 1.3f : 1.0f) * enter;
+                        stanceVel = nav::calcStanceVel(leg,
+                                                       follow.stance->band,
+                                                       follow.stance->orbitSpd,
+                                                       maxAcc);
+                    }
+                    const bool inStance = follow.stance && follow.inStance;
+                    if (inStance)
+                    {
+                        // Where it will be soon, for the collision avoidance
+                        constexpr float lookAhead = 2.0f;  // [s]
+                        const vec2 vel_w = smath::rotateVec2(stanceVel, s, c);
+                        follow.goalVel = follow.stance->orbitSpd != 0.0f
+                                             ? follow.vel
+                                             : vec2(0.0f, 0.0f);
+                        moveCtrl.spPos = ptrHandle->world->translateOOBCoords(
+                            {.pos = sectorId.coord,
+                             .sectorPos =
+                                 transform.pos
+                                 + (vel_w - follow.goalVel) * lookAhead});
+                    }
                     if (moveCtrl.override)
                     {
                         ctrlVelLoc(calcOverrideVel(v_vel_l));
                         return;
                     }
-                    const vec2 want = nav::calcFollowVel(
-                        {.toTarget = toTarget,
-                         .targetVel = smath::rotateVec2(follow.vel, -s, c),
-                         .dist = follow.dist,
-                         .maxSpd = phyThrust.maxSpd,
-                         .blocked = moveCtrl.blockedRadius},
-                        maxAcc);
-                    // Look at the target if there is no need to fly
+                    if (inStance)
+                    {
+                        // Slides, the turrets need the direction to the target
+                        ctrlVelLoc(stanceVel);
+                        const float bearing = follow.stance->bearing;
+                        followDir = smath::rotateVec2(
+                            toTargetWorld, sinf(-bearing), cosf(-bearing));
+                        return;
+                    }
+                    const vec2 want = nav::calcFollowVel(leg, maxAcc);
+                    // If there is no need to fly: look at the target or into
+                    // the direction of the formation
                     constexpr float minTurnSpd = 8.0f;  // [m/s]
+                    const vec2 idleDir =
+                        follow.slot
+                            ? smath::rotateVec2(vec2(0.0f, 1.0f), follow.rot)
+                            : toTargetWorld;
                     followDir = glm::length(want) > minTurnSpd
                                     ? smath::rotateVec2(want, s, c)
-                                    : toTargetWorld;
+                                    : idleDir;
                     ctrlVelLoc(nav::limitSlide(want, v_vel_l));
                 };
 
@@ -526,7 +579,7 @@ void sysPhyThrustImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
 {
     auto* reg = sector->getRegistry()->getRegistry();
     reg->view<PhysicsBody, PhyThrust>().each(
-        [ptrHandle](auto entity, auto& physicsBody, auto& phyThrust)
+        [ptrHandle, dt](auto entity, auto& physicsBody, auto& phyThrust)
         {
             if (physicsBody.rotVel > phyThrust.maxRotVel
                 && phyThrust.torque > 0)
@@ -540,21 +593,12 @@ void sysPhyThrustImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
             }
             physicsBody.rotAcc += phyThrust.torque / physicsBody.inertia;
 
-            float spd = glm::length(physicsBody.vel);
-            glm::vec2 thrustApply = phyThrust.thrustGlobal;
-            if (!std::isfinite(thrustApply.x) || !std::isfinite(thrustApply.y))
-            {
-                LG_W("PhyThrust2 thrustApply is invalid");
-            }
-            if (spd >= phyThrust.maxSpd && spd > 1e-8f)
-            {
-                const glm::vec2 vhat = physicsBody.vel / spd;
-                const float along = glm::dot(phyThrust.thrustGlobal, vhat);
-                if (along > 0.f)
-                {
-                    thrustApply -= vhat * along;
-                }
-            }
+            const vec2 thrustApply = nav::limitThrust(phyThrust.thrustGlobal,
+                                                      physicsBody.vel,
+                                                      physicsBody.mass,
+                                                      phyThrust.maxSpd,
+                                                      ptrHandle->linDrag,
+                                                      dt);
             if (!std::isfinite(thrustApply.x) || !std::isfinite(thrustApply.y))
             {
                 LG_W("PhyThrust1 thrustApply is invalid");
@@ -658,12 +702,13 @@ void sysPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                     if (glm::dot(physicsBody.vel, physicsBody.vel)
                         > fastSpd * fastSpd)
                     {
-                        sector->fastBodies.push_back(
+                        sector->fastBodies.add(
                             {.id = entityId,
                              .entity = entity,
                              .aabb = newAabb,
                              .path = newAabb.sweep(physicsBody.vel, horizon),
-                             .vel = physicsBody.vel});
+                             .vel = physicsBody.vel},
+                            horizon);
                     }
                 }
 
@@ -687,6 +732,7 @@ void sysPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                 // Transform:
                 // {}", entity, *transform);
             });
+    sector->fastBodies.sort();
 }
 
 struct ColResolveParams
@@ -792,14 +838,15 @@ void damageAndMine(ecs::Asteroid& asteroid,
                    world::Sector* sector,
                    float dmg,
                    entt::entity ast,
-                   const vec2& collPos)
+                   const vec2& collPos,
+                   const GenericHandle& faction)
 {
     auto reg = sector->getRegistry()->getRegistry();
     asteroid.damage(
         ptrHandle,
         dmg,
-        [sector, reg, ptrHandle, ast, collPos](gobj::ItemHandle handle,
-                                               uint32_t quantity)
+        [sector, reg, ptrHandle, ast, collPos, faction](gobj::ItemHandle handle,
+                                                        uint32_t quantity)
         {
             gobj::Item* item =
                 ptrHandle->modManager->getItemLib().getItem(handle);
@@ -814,6 +861,9 @@ void damageAndMine(ecs::Asteroid& asteroid,
             vel.x += rand() % 10 - 5;
             vel.y += rand() % 10 - 5;
             float rot = (rand() % 360) / 180.0f * M_PIf;
+            opool::ItemClaim claim;
+            claim.reserve(
+                faction, ptrHandle->simTime, ptrHandle->itemReservation);
             sector->spawnOpool<opool::Item>(
                 ptrHandle,
                 opool::Item{.transform = {collPos, rot},
@@ -821,7 +871,8 @@ void damageAndMine(ecs::Asteroid& asteroid,
                             .quantity = quantity,
                             .vel = vel,
                             .collExcept = otherEntId,
-                            .lifetimeMax = ptrHandle->itemLifetime});
+                            .lifetimeMax = ptrHandle->itemLifetime,
+                            .claim = claim});
         });
     if (asteroid.volume <= 0.0f)
     {
@@ -893,7 +944,10 @@ static inline void collideWithItem(ecs::PtrHandle* ptrHandle,
                 auto* storage = reg->try_get<Storage>(entity);
                 auto* itemData =
                     ptrHandle->modManager->getItemLib().getItem(item->item);
-                if (storage && itemData)
+                if (storage && itemData
+                    && item->claim.canCollect(reg->get<EntityId>(entity),
+                                              getFaction(*reg, entity),
+                                              ptrHandle->simTime))
                 {
                     uint32_t amountAdded = storage->tryAddItem(
                         item->item, *itemData, item->quantity);

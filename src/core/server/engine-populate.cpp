@@ -3,6 +3,7 @@
 #include <objb-recipes.hpp>
 #include <pool-objects.hpp>
 #include <sector.hpp>
+#include <subordinates.hpp>
 
 namespace sphys
 {
@@ -84,7 +85,92 @@ void Engine::setDefaultTask(world::Sector* sector,
 
 ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship, uint32_t idx)
 {
-    auto* sector = getSetupSector(ship.place.sector);
+    const string& faction = ship.player && ship.faction.empty()
+                                ? worldSetup.player.faction
+                                : ship.faction;
+    const vec2 pos = ship.place.getPos(idx, randWorldGen);
+    const float rot = ship.place.getRot(randWorldGen);
+    return spawnSetupShip(ship,
+                          {.pos = ship.place.sector, .sectorPos = pos},
+                          rot,
+                          ship.place.vel,
+                          faction);
+}
+
+float Engine::getRecipeSize(const string& recipe)
+{
+    auto& recipes = modManager.getShipRecipeLib();
+    const auto* data = recipes.getItem(recipes.getHandle(recipe));
+    const auto* hull =
+        data ? modManager.getHullLib().getItem(data->hullHandle) : nullptr;
+    const auto* collider =
+        hull ? ptrHandle->colliderLib->getItem(hull->collider) : nullptr;
+    return collider ? collider->getSimpleMaxDist() : 0.0f;
+}
+
+void Engine::spawnSubordinates(const ShipSetup& ship,
+                               ecs::EntityId superior,
+                               const def::SectorCoords& coords,
+                               float rot,
+                               const vec2& vel,
+                               const string& faction)
+{
+    namespace subordinates = ai::subordinates;
+    subordinates::setFormation(ptrHandle,
+                               superior,
+                               ship.formation,
+                               ship.formationMargin,
+                               ship.formationMaxDist);
+    float maxSize = 0.0f;
+    for (const auto& sub : ship.subordinates)
+    {
+        maxSize = std::max(maxSize, getRecipeSize(sub.recipe));
+    }
+    const auto formation = def::Formation::fromSizes(ship.formation,
+                                                     getRecipeSize(ship.recipe),
+                                                     maxSize,
+                                                     ship.formationMargin);
+    uint32_t slot = 0;
+    // The others start behind the escorts
+    for (const bool escorts : {true, false})
+    {
+        for (const auto& sub : ship.subordinates)
+        {
+            if ((sub.occupation == ecs::Occupation::Escort) != escorts)
+            {
+                continue;
+            }
+            for (uint32_t i = 0; i < sub.place.count; ++i, ++slot)
+            {
+                const auto id = spawnSetupShip(
+                    sub,
+                    world.translateOOBCoords(
+                        {.pos = coords.pos,
+                         .sectorPos = def::calcFormationSlot(
+                             formation, slot, coords.sectorPos, rot)}),
+                    rot,
+                    vel,
+                    faction);
+                if (id != ecs::EntityId::Invalid())
+                {
+                    subordinates::add(ptrHandle,
+                                      superior,
+                                      {.id = id,
+                                       .occupation = sub.occupation,
+                                       .behaviour = sub.behaviour});
+                }
+            }
+        }
+    }
+}
+
+ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship,
+                                     const def::SectorCoords& coords,
+                                     float rot,
+                                     const vec2& vel,
+                                     const string& faction)
+{
+    auto* sector = getSetupSector(coords.pos);
     auto& recipes = modManager.getShipRecipeLib();
     const auto recipe = ship.recipe.empty() ? recipes.randomHandle(randWorldGen)
                                             : recipes.getHandle(ship.recipe);
@@ -93,29 +179,29 @@ ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship, uint32_t idx)
         LG_E("World setup: could not spawn ship {}", ship.recipe);
         return ecs::EntityId::Invalid();
     }
-    const string& faction = ship.player && ship.faction.empty()
-                                ? worldSetup.player.faction
-                                : ship.faction;
-    const auto entityId = objb::ShipRecipe::spawn(
-        recipe,
-        {.ptrHandle = ptrHandle,
-         .sector = sector,
-         .pos = ship.place.getPos(idx, randWorldGen),
-         .rot = ship.place.getRot(randWorldGen),
-         .hFaction = getFactionHandle(faction)});
+    const auto entityId =
+        objb::ShipRecipe::spawn(recipe,
+                                {.ptrHandle = ptrHandle,
+                                 .sector = sector,
+                                 .pos = coords.sectorPos,
+                                 .rot = rot,
+                                 .hFaction = getFactionHandle(faction)});
     const auto slot = registryMapping.getEntity(entityId);
     if (!slot)
     {
         return ecs::EntityId::Invalid();
     }
     auto* reg = sector->getRegistry()->getRegistry();
-    objb::Physics::velocity(reg, slot->entity, ship.place.vel);
+    objb::Physics::velocity(reg, slot->entity, vel);
 
     if (auto* hull = reg->try_get<ecs::Hull>(slot->entity))
     {
         hull->hp *= ship.hull;
         hull->shield *= ship.shield;
     }
+
+    reg->emplace_or_replace<ecs::Combat>(slot->entity,
+                                         ecs::Combat{.tactics = ship.tactics});
 
     std::vector<ai::taskdata::Waypoint> waypoints;
     for (const auto& wp : ship.waypoints)
@@ -151,6 +237,12 @@ ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship, uint32_t idx)
             break;
         case Task::Hunt:
             setDefaultTask(sector, entityId, ai::taskdata::Hunt{});
+            break;
+        case Task::SectorMine:
+            setDefaultTask(sector, entityId, ai::taskdata::SectorMine{});
+            break;
+        case Task::SectorCollect:
+            setDefaultTask(sector, entityId, ai::taskdata::SectorCollect{});
             break;
         case Task::Patrol:
             setDefaultTask(
@@ -213,6 +305,10 @@ ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship, uint32_t idx)
                      ship.recipe);
             }
         }
+    }
+    if (!ship.subordinates.empty())
+    {
+        spawnSubordinates(ship, entityId, coords, rot, vel, faction);
     }
     return entityId;
 }

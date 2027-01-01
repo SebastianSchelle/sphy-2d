@@ -35,6 +35,27 @@ enum class GamepadInput : uint8_t
 /** Name in the config, e.g. "left-trigger" */
 std::optional<GamepadInput> parseGamepadInput(const string& name);
 
+/** A button, optionally only while bumpers are held */
+struct GamepadBinding
+{
+    enum Modifier : uint8_t
+    {
+        LEFT_BUMPER = 1 << 0,
+        RIGHT_BUMPER = 1 << 1,
+        ALL = LEFT_BUMPER | RIGHT_BUMPER,
+    };
+    GamepadBinding(GamepadInput button, uint8_t modifiers = 0)
+        : button(button), modifiers(modifiers)
+    {
+    }
+    /** As in the config, e.g. "a" or "left-bumper+a" */
+    static std::optional<GamepadBinding> parse(const string& name);
+    bool operator==(const GamepadBinding&) const = default;
+
+    GamepadInput button;
+    uint8_t modifiers;
+};
+
 enum class GamepadStickAxis : uint8_t
 {
     LeftX,  // right is positive
@@ -142,10 +163,10 @@ struct InputEvent
     struct GamepadButton
     {
         static Identifier encodeIdentifier(Environment environment,
-                                           GamepadInput button,
+                                           const GamepadBinding& binding,
                                            uint8_t action);
         Identifier encodeIdentifier(Environment environment) const;
-        GamepadInput button;
+        GamepadBinding binding;
         uint8_t action = GLFW_PRESS;
         EventCallback callback;
     };
@@ -191,7 +212,7 @@ struct InputAction
         uint16_t key;
         uint8_t modifiers = 0;
     };
-    typedef std::variant<KeyBinding, GamepadInput> Binding;
+    typedef std::variant<KeyBinding, GamepadBinding> Binding;
     typedef std::function<void()> Callback;
 
     string id;  // to change the controller button in the config
@@ -209,9 +230,9 @@ class UserInput
      * Returns the controller button for the action, nullopt if it has none.
      * @param def  button which is set in the code
      */
-    typedef std::function<std::optional<GamepadInput>(
+    typedef std::function<std::optional<GamepadBinding>(
         const string& actionId,
-        std::optional<GamepadInput> def)>
+        std::optional<GamepadBinding> def)>
         ButtonConfig;
 
     UserInput();

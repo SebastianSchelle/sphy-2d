@@ -1,4 +1,5 @@
 #include "user-interface.hpp"
+#include "RmlUi/Core/ComputedValues.h"
 #include "RmlUi/Core/DataModelHandle.h"
 #include "RmlUi/Core/ElementDocument.h"
 #include "RmlUi/Core/EventListener.h"
@@ -21,6 +22,10 @@
 
 namespace ui
 {
+
+// Repetition while a direction is held [us]
+static constexpr long NAVIGATION_DELAY = 400000;
+static constexpr long NAVIGATION_INTERVAL = 100000;
 
 class ChatInputChangeListener final : public Rml::EventListener
 {
@@ -90,6 +95,7 @@ bool UserInterface::init(glm::ivec2 windowSize, float displayScale)
         LG_E("Failed to create RmlUI context");
         return false;
     }
+    emptyDocument = rmlContext->CreateDocument();
     dmIf.init(rmlContext);
 
     // Init Rml debugger
@@ -185,6 +191,7 @@ void UserInterface::update()
     static tim::Timepoint lastUpdateTime = tim::getCurrentTimeU();
     static int i = 0;
     rmlContext->Update();
+    updateNavigation();
     if (focusChatInputOnNextUpdate && chatOpen)
     {
         focusChatInput();
@@ -296,6 +303,94 @@ void UserInterface::processTextInput(Rml::Character codepoint)
     rmlContext->ProcessTextInput(codepoint);
 }
 
+void UserInterface::setNavigationActive(bool active)
+{
+    if (navigationActive == active)
+    {
+        return;
+    }
+    if (auto* menu = getNavigationMenu(); menu && !active)
+    {
+        menu->Focus();
+    }
+    navigationActive = active;
+}
+
+Rml::ElementDocument* UserInterface::getNavigationMenu()
+{
+    return navigationActive && menuStack.isOpen()
+               ? getDocument(menuStack.topId())
+               : nullptr;
+}
+
+bool UserInterface::focusMenuElement()
+{
+    auto* menu = getNavigationMenu();
+    if (!menu)
+    {
+        return false;
+    }
+    const auto hasFocus = [this, menu]()
+    {
+        const auto* focused = rmlContext->GetFocusElement();
+        return focused && focused != menu && focused->GetOwnerDocument() == menu
+               && focused->GetComputedValues().tab_index()
+                      == Rml::Style::TabIndex::Auto;
+    };
+    if (hasFocus())
+    {
+        return true;
+    }
+    // The previous element of this menu, if there is one
+    menu->GetFocusLeafNode()->Focus(true);
+    if (!hasFocus())
+    {
+        menu->Focus(true);
+        rmlContext->ProcessKeyDown(Rml::Input::KI_DOWN, 0);
+    }
+    return hasFocus();
+}
+
+void UserInterface::startNavigation(Rml::Input::KeyIdentifier direction)
+{
+    navigationKey = direction;
+    nextNavigation = tim::nowU() + NAVIGATION_DELAY;
+    if (focusMenuElement())
+    {
+        rmlContext->ProcessKeyDown(direction, 0);
+    }
+}
+
+void UserInterface::stopNavigation(Rml::Input::KeyIdentifier direction)
+{
+    if (navigationKey == direction)
+    {
+        navigationKey.reset();
+    }
+}
+
+void UserInterface::confirmNavigation()
+{
+    if (focusMenuElement())
+    {
+        rmlContext->ProcessKeyDown(Rml::Input::KI_RETURN, 0);
+    }
+}
+
+void UserInterface::updateNavigation()
+{
+    if (!focusMenuElement() || !navigationKey)
+    {
+        return;
+    }
+    const auto now = tim::nowU();
+    if (now >= nextNavigation)
+    {
+        nextNavigation = now + NAVIGATION_INTERVAL;
+        rmlContext->ProcessKeyDown(*navigationKey, 0);
+    }
+}
+
 void UserInterface::render()
 {
     rmlContext->Render();
@@ -364,7 +459,10 @@ void UserInterface::showDocument(UiDocHandle handle)
     if (doc && !(*doc)->IsVisible())
     {
         LG_D("Showing document: {}", (*doc)->GetTitle());
-        (*doc)->Show(Rml::ModalFlag::None, Rml::FocusFlag::Auto);
+        // With the controller, go on with the last used element
+        (*doc)->Show(Rml::ModalFlag::None,
+                     navigationActive ? Rml::FocusFlag::Keep
+                                      : Rml::FocusFlag::Auto);
     }
 }
 
@@ -413,6 +511,19 @@ void UserInterface::hideDocument(UiDocHandle handle)
     {
         LG_D("Hiding document: {}", (*doc)->GetTitle());
         (*doc)->Hide();
+        releaseHiddenFocus();
+    }
+}
+
+void UserInterface::releaseHiddenFocus()
+{
+    // Without another document, rml keeps the focus. Keys of the game, like
+    // space, would click the hidden button.
+    const auto* focused = rmlContext->GetFocusElement();
+    const auto* doc = focused ? focused->GetOwnerDocument() : nullptr;
+    if (doc && !doc->IsVisible() && emptyDocument)
+    {
+        emptyDocument->Focus();
     }
 }
 
@@ -457,6 +568,7 @@ void UserInterface::hideAllDocuments()
     {
         (*doc)->Hide();
     }
+    releaseHiddenFocus();
     menuStack.clear();
     chatOpen = false;
     debugOpen = false;
@@ -655,11 +767,21 @@ void UserInterface::setupViewModeUi(gfx::GameViewMode viewMode)
     }
 }
 
+void UserInterface::updateMenuTitle()
+{
+    if (menuStack.size())
+    {
+        dmIf.menu.title = menuStack.extra();
+        dmIf.hMenu.DirtyAllVariables();
+    }
+}
+
 void UserInterface::processMenuKey(bool allowClose)
 {
     if (menuStack.isOpen())
     {
         menuStack.popDocument(allowClose);
+        updateMenuTitle();
     }
     else
     {
@@ -672,11 +794,7 @@ void UserInterface::onMenuBack(Rml::DataModelHandle handle,
                                const Rml::VariantList& args)
 {
     menuStack.popDocument();
-    if (menuStack.size())
-    {
-        dmIf.menu.title = menuStack.extra();
-        dmIf.hMenu.DirtyAllVariables();
-    }
+    updateMenuTitle();
 }
 
 void UserInterface::onPrint(Rml::DataModelHandle handle,

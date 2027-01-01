@@ -179,6 +179,20 @@ class Engine
     ecs::EntityId populateRandom(bool needPlayerShip,
                                  dipl::FactionHandle playerFaction);
     ecs::EntityId spawnSetupShip(const ShipSetup& ship, uint32_t idx);
+    /** At an exact position instead of its placement, with subordinates */
+    ecs::EntityId spawnSetupShip(const ShipSetup& ship,
+                                 const def::SectorCoords& coords,
+                                 float rot,
+                                 const vec2& vel,
+                                 const string& faction);
+    void spawnSubordinates(const ShipSetup& ship,
+                           ecs::EntityId superior,
+                           const def::SectorCoords& coords,
+                           float rot,
+                           const vec2& vel,
+                           const string& faction);
+    /** Radius of the hull, 0 if the recipe is unknown */
+    float getRecipeSize(const string& recipe);
     void spawnSetupAsteroid(const AsteroidSetup& asteroid, uint32_t idx);
     void spawnSetupItem(const ItemSetup& item, uint32_t idx);
     dipl::FactionHandle getFactionHandle(const string& id) const;
@@ -187,6 +201,8 @@ class Engine
                         ecs::EntityId entityId,
                         const ai::taskdata::TaskData& task);
     /** @param queue  after the current tasks, else they are replaced */
+    /** Tasks of the ships which the client has selected */
+    void clientUpdTaskPaths(def::ClientInfo* clientInfo, long frametime);
     void addShipTask(ecs::EntityId entityId,
                      const ai::taskdata::TaskData& task,
                      bool queue);
@@ -255,6 +271,7 @@ class Engine
     long intGeneral;
     long intRealtime;
     long intDebug;
+    long intTaskPaths;
     DebugStream debugStream;
     EventDispatcher eventDispatcher;
 

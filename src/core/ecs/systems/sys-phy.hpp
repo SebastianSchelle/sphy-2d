@@ -45,12 +45,14 @@ const System sysAnchorFixed = {.name = "sysAnchorFixed",
                                .sysFlags = SystemFlags::ActiveSector,
                                .function = sysAnchorFixedImpl};
 
+/** @param faction  of the miner, the items are reserved for it */
 void damageAndMine(ecs::Asteroid& asteroid,
                    PtrHandle* ptrHandle,
                    world::Sector* sector,
                    float dmg,
                    entt::entity ast,
-                   const vec2& collPos);
+                   const vec2& collPos,
+                   const GenericHandle& faction);
 
 }  // namespace ecs
 

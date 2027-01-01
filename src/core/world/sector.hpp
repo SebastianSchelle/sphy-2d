@@ -4,6 +4,7 @@
 #include "entt/entity/fwd.hpp"
 #include "free-vector.hpp"
 #include "world-def.hpp"
+#include <fast-bodies.hpp>
 #include <comp-phy.hpp>
 #include <cstdint>
 #include <ptr-handle.hpp>
@@ -49,16 +50,6 @@ struct BpUserData
 {
     BpUserType type = BpUserType::Ecs;
     BpUserDataUnion data = {.ent = entt::null};
-};
-
-/** Body which is too fast to be found by the collision avoidance sweep */
-struct FastBody
-{
-    ecs::EntityId id;
-    entt::entity entity;  // may be gone in the next frame
-    con::AABB aabb;
-    con::AABB path;  // covers the movement within the time horizon
-    vec2 vel;
 };
 
 /** Expected collision if both objects keep their velocity */
@@ -230,7 +221,7 @@ class Sector
     opool::ObjectPool<opool::Projectile> projectilePool;
     opool::ObjectPool<opool::Item> itemPool;
     opool::ObjectPool<opool::Beam> beamPool;
-    vector<FastBody> fastBodies;
+    FastBodies fastBodies;
     vector<CollPrediction> collPredictions;
 #endif
 

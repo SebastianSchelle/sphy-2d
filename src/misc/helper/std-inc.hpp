@@ -1389,7 +1389,11 @@ inline bool check(uint number, uint mask)
 }  // namespace bitm
 
 
-/** History of samples, has to cover the render delay: DEPTH * sample interval */
+/**
+ * History of samples, has to cover the render delay: DEPTH * sample interval.
+ * If T has a MAX_EXTRAPOLATION [us], the last movement continues for this time
+ * when the next sample is late. Otherwise there is no result.
+ */
 template <class T, uint8_t DEPTH = 5> class InterpolData
 {
   public:
@@ -1439,7 +1443,7 @@ template <class T, uint8_t DEPTH = 5> class InterpolData
     {
         if (time > timestamps[newest])
         {
-            return false;
+            return extrapolate(time, t, extraParam);
         }
         uint8_t p = newest;
         uint8_t n = newest;
@@ -1511,6 +1515,28 @@ template <class T, uint8_t DEPTH = 5> class InterpolData
 
   private:
     static constexpr long MAX_REORDER_TIME = 10000000;  // [us]
+
+    bool
+    extrapolate(long time, T& t, const typename T::ExtraParam& extraParam) const
+    {
+        if constexpr (requires { T::MAX_EXTRAPOLATION; })
+        {
+            const uint8_t p = previous(newest);
+            if (timestamps[p] == 0
+                || time - timestamps[newest] > T::MAX_EXTRAPOLATION)
+            {
+                return false;
+            }
+            const float alpha = (float)(time - timestamps[p])
+                                / (float)(timestamps[newest] - timestamps[p]);
+            t = history[p].mix(history[newest], alpha, extraParam);
+            return true;
+        }
+        else
+        {
+            return false;
+        }
+    }
 
     uint8_t next(uint8_t i) const
     {

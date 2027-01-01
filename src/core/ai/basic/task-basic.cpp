@@ -277,7 +277,10 @@ CollectItem::ItemInfo CollectItem::readItem(world::Sector* sector,
     {
         return {.exists = false};
     }
-    return {.exists = true, .pos = item->transform.pos, .type = item->item};
+    return {.exists = true,
+            .pos = item->transform.pos,
+            .type = item->item,
+            .claim = item->claim};
 }
 
 std::optional<CollectItem::ItemInfo>
@@ -336,6 +339,12 @@ TaskFunResult CollectItem::function(TaskFunArgs* args)
             args->ptrHandle->modManager->getItemLib().getItem(info->type);
         if (info->type.isValid()
             && (!itemData || storage->calcFittingQuantity(*itemData) == 0))
+        {
+            return finish(TaskFunResult::Failed);
+        }
+        if (!info->claim.canCollect(args->entityId,
+                                    ecs::getFaction(*reg, args->entity),
+                                    args->ptrHandle->simTime))
         {
             return finish(TaskFunResult::Failed);
         }

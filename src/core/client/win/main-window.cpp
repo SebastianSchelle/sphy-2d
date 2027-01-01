@@ -94,8 +94,8 @@ MainWindow::MainWindow(sphy::CmdLinOptionsClient& options)
       config(options.workingdir + "/modules/core/config/client.yaml"),
       renderEngine(config), rmlUiRenderInterface(&renderEngine),
       client(config, model.sendQueue, model.receiveQueue),
-      modManager(config, options),
-      audioEngine(config, modManager.getSfxLib()),
+      modManager(config, options), audioEngine(config, modManager.getSfxLib()),
+      musicPlayer(config, audioEngine),
       modLoadingHandle(UiDocHandle::Invalid()),
       userInterface(config, &ptrHandle),
       model(&userInterface,
@@ -203,8 +203,10 @@ bool MainWindow::initPre()
 
     setupGamepad();
     setupGeneralCtrl();
+    setupMenuCtrl();
     setupThirdPersonCtrl();
     setupMapCtrl();
+    setupZoomCtrl();
 
     return true;
 }
@@ -220,15 +222,39 @@ bool MainWindow::initPost()
     return true;
 }
 
+/** @param screen  0: primary screen. nullptr if there is no screen at all */
+static GLFWmonitor* selectMonitor(uint32_t screen)
+{
+    int num = 0;
+    GLFWmonitor** monitors = glfwGetMonitors(&num);  // the primary one is first
+    for (int i = 0; i < num; ++i)
+    {
+        LG_I("Screen {}: {}", i, glfwGetMonitorName(monitors[i]));
+    }
+    if (screen < (uint32_t)num)
+    {
+        return monitors[screen];
+    }
+    LG_W("Screen {} does not exist, use the primary one", screen);
+    return glfwGetPrimaryMonitor();
+}
+
 bool MainWindow::createWindow()
 {
     uint32_t wWidth = CFG_UINT(config, 0.0f, "win", "width");
     uint32_t wHeight = CFG_UINT(config, 0.0f, "win", "height");
+    const uint32_t screen = CFG_UINT(config, 0.0f, "win", "screen");
     string wModeStr = CFG_STRING(config, "Borderless", "win", "win-mode");
     WindowMode winMode = magic_enum::enum_cast<WindowMode>(wModeStr).value_or(
         WindowMode::Borderless);
 
-    GLFWmonitor* monitor = nullptr;
+    GLFWmonitor* const selected = selectMonitor(screen);
+    if (!selected)
+    {
+        LG_E("No screen found");
+        return false;
+    }
+    GLFWmonitor* monitor = nullptr;  // only if it covers the whole screen
     switch (winMode)
     {
         case WindowMode::Windowed:
@@ -243,7 +269,7 @@ bool MainWindow::createWindow()
         break;
         case WindowMode::Borderless:
         {
-            monitor = glfwGetPrimaryMonitor();
+            monitor = selected;
             const GLFWvidmode* mode = glfwGetVideoMode(monitor);
             glfwWindowHint(GLFW_RED_BITS, mode->redBits);
             glfwWindowHint(GLFW_GREEN_BITS, mode->greenBits);
@@ -258,7 +284,7 @@ bool MainWindow::createWindow()
         }
         case WindowMode::Fullscreen:
         {
-            monitor = glfwGetPrimaryMonitor();
+            monitor = selected;
             if (wWidth == 0 || wHeight == 0)
             {
                 const GLFWvidmode* mode = glfwGetVideoMode(monitor);
@@ -275,6 +301,16 @@ bool MainWindow::createWindow()
     {
         LG_E("Could not create GLFW window");
         return false;
+    }
+    if (!monitor && screen != 0)
+    {
+        // Center of the screen, otherwise the window manager decides
+        int x, y, width, height, winWidth, winHeight;
+        glfwGetMonitorWorkarea(selected, &x, &y, &width, &height);
+        glfwGetWindowSize(window, &winWidth, &winHeight);
+        glfwSetWindowPos(window,
+                         x + std::max(0, (width - winWidth) / 2),
+                         y + std::max(0, (height - winHeight) / 2));
     }
     glfwSetWindowUserPointer(window, this);
     glfwSetKeyCallback(window, keyCallback);
@@ -382,6 +418,12 @@ void MainWindow::winLoop()
                 renderEngine.zoom(mouseState.mz, mouseState.mousePos);
             }
         }
+        if (rightStick.getZoom() != 0.0f)
+        {
+            renderEngine.zoom(rightStick.getZoom() * gamepadZoomSpeed * dt,
+                              0.5f * vec2(wInfo.size));
+        }
+        musicPlayer.update(nowU);
         model.setCurrentTime(renderEngine, nowU);
         model.modelLoop(dt);
         renderEngine.updateWorldView(dt);
@@ -399,17 +441,15 @@ void MainWindow::winLoop()
         switch (model.getGameState())
         {
             case ClientGameState::Init:
+                renderEngine.drawLoadingBackground();
                 startLoading();
                 break;
             case ClientGameState::LoadingMods:
+                renderEngine.drawLoadingBackground();
                 loadingLoop();
                 break;
             case ClientGameState::MainMenu:
                 renderUniverse(mouseOverUi);
-                break;
-            case ClientGameState::Authenticated:
-                break;
-            case ClientGameState::LoadWorld:
                 break;
             case ClientGameState::GameLoop:
                 renderUniverse(mouseOverUi);
@@ -420,7 +460,13 @@ void MainWindow::winLoop()
             case ClientGameState::AtlasDebug:
                 renderAtlasDebug(mouseOverUi);
                 break;
-            default:
+            case ClientGameState::VersionCheck:
+            case ClientGameState::Authenticating:
+            case ClientGameState::Authenticated:
+            case ClientGameState::LoadWorld:
+            case ClientGameState::NotifyServerReady:
+                // The server is starting or the world is loading
+                renderEngine.drawLoadingBackground();
                 break;
         }
 
@@ -764,6 +810,7 @@ void MainWindow::loadingLoop()
             }
 
             initPost();
+            musicPlayer.setTracks(modManager.getMusicFiles());
             gotoMainMenu();
         }
         else
@@ -843,7 +890,10 @@ void MainWindow::updateControllerUsed()
         controllerUsed = false;
         lastUsedMousePos = mouseState.mousePos;
     }
-    model.setAimStick(controllerUsed ? std::optional<vec2>(aimStick)
+    userInterface.setNavigationActive(controllerUsed);
+    // y of the world goes down
+    model.setAimStick(controllerUsed ? std::optional<vec2>(rightStick.getAim()
+                                                           * vec2(1.0f, -1.0f))
                                      : std::nullopt);
 }
 
@@ -1356,8 +1406,10 @@ void MainWindow::setupGamepad()
              CFG_FLOAT(config, 0.5f, "input", "gamepad", "trigger-threshold")});
     driveStick.setMaxTurnRate(
         CFG_FLOAT(config, 1.8f, "input", "gamepad", "turn-rate"));
+    gamepadZoomSpeed =
+        CFG_FLOAT(config, gamepadZoomSpeed, "input", "gamepad", "zoom-speed");
     userInterface.getUserInput().setButtonConfig(
-        [this](const string& actionId, std::optional<GamepadInput> def)
+        [this](const string& actionId, std::optional<GamepadBinding> def)
         {
             const auto value = config.get(
                 {"input", "gamepad", "buttons", actionId}, string(""));
@@ -1368,9 +1420,10 @@ void MainWindow::setupGamepad()
             }
             if (name && *name == "none")
             {
-                return std::optional<GamepadInput>();
+                return std::optional<GamepadBinding>();
             }
-            const auto button = name ? parseGamepadInput(*name) : std::nullopt;
+            const auto button =
+                name ? GamepadBinding::parse(*name) : std::nullopt;
             if (!button)
             {
                 LG_E("Unknown controller button for {}", actionId);
@@ -1402,6 +1455,97 @@ void MainWindow::setupGeneralCtrl()
          .description = "Switch between ship and map",
          .bindings = {InputAction::KeyBinding{GLFW_KEY_M}, GamepadInput::Back},
          .onPress = [this]() { model.toggleMap(); }});
+}
+
+void MainWindow::setupMenuCtrl()
+{
+    UserInput& userInput = userInterface.getUserInput();
+    const auto addNavigation = [&](const char* id,
+                                   const char* name,
+                                   GamepadInput button,
+                                   Rml::Input::KeyIdentifier key)
+    {
+        userInput.addAction(
+            {InputEvent::Environment::Menu},
+            {.id = id,
+             .name = name,
+             .description = "Move the focus in the menu",
+             .bindings = {button},
+             .onPress = [this, key]() { userInterface.startNavigation(key); },
+             .onRelease = [this, key]()
+             { userInterface.stopNavigation(key); }});
+    };
+    addNavigation(
+        "menu-up", "Menu up", GamepadInput::DpadUp, Rml::Input::KI_UP);
+    addNavigation(
+        "menu-down", "Menu down", GamepadInput::DpadDown, Rml::Input::KI_DOWN);
+    addNavigation(
+        "menu-left", "Menu left", GamepadInput::DpadLeft, Rml::Input::KI_LEFT);
+    addNavigation("menu-right",
+                  "Menu right",
+                  GamepadInput::DpadRight,
+                  Rml::Input::KI_RIGHT);
+    userInput.addAction(
+        {InputEvent::Environment::Menu},
+        {.id = "menu-confirm",
+         .name = "Confirm",
+         .description = "Click the focused element of the menu",
+         .bindings = {GamepadInput::A},
+         .onPress = [this]() { userInterface.confirmNavigation(); }});
+    userInput.addAction({InputEvent::Environment::Menu},
+                        {.id = "menu-back",
+                         .name = "Back",
+                         .description = "Previous menu, or close it",
+                         .bindings = {GamepadInput::B},
+                         .onPress = [this]()
+                         {
+                             if (userInterface.isMenuOpen())
+                             {
+                                 userInterface.processMenuKey(
+                                     model.getGameState()
+                                     != ClientGameState::MainMenu);
+                             }
+                         }});
+}
+
+void MainWindow::setupZoomCtrl()
+{
+    UserInput& userInput = userInterface.getUserInput();
+    const auto environments = {InputEvent::Environment::ThirdPerson,
+                               InputEvent::Environment::Strategic,
+                               InputEvent::Environment::Tactical,
+                               InputEvent::Environment::ModdingTools};
+    userInput.addAction(
+        environments,
+        {.id = "zoom",
+         .name = "Zoom",
+         .description = "The right stick zooms while the button is held",
+         .bindings = {GamepadInput::LeftBumper},
+         .onPress = [this]() { rightStick.setZoomMode(true); },
+         .onRelease = [this]() { rightStick.setZoomMode(false); }});
+    for (const auto axis : {GamepadStickAxis::RightX, GamepadStickAxis::RightY})
+    {
+        userInput.addEvents(
+            environments,
+            "Aim or zoom",
+            "Move the crosshair of the ship or zoom",
+            InputEvent::GamepadAxis{
+                .axis = axis,
+                .callback = [this, axis](const InputEvent::EventData& data)
+                {
+                    const float value =
+                        std::get<InputEvent::GamepadAxisData>(data).value;
+                    if (axis == GamepadStickAxis::RightX)
+                    {
+                        rightStick.setX(value);
+                    }
+                    else
+                    {
+                        rightStick.setY(value);
+                    }
+                    return true;
+                }});
+    }
 }
 
 void MainWindow::setupThirdPersonCtrl()
@@ -1507,27 +1651,6 @@ void MainWindow::setupThirdPersonCtrl()
             "Accelerate or decelerate the third person control",
             GamepadStickAxis::LeftY,
             &def::DriveStick::setY);
-
-    // Right stick: crosshair
-    for (const auto axis : {GamepadStickAxis::RightX, GamepadStickAxis::RightY})
-    {
-        userInput.addEvent(
-            InputEvent::Environment::ThirdPerson,
-            "Aim",
-            "Move the crosshair",
-            InputEvent::GamepadAxis{
-                .axis = axis,
-                .callback = [this, axis](const InputEvent::EventData& data)
-                {
-                    const float value =
-                        std::get<InputEvent::GamepadAxisData>(data).value;
-                    // y of the world goes down
-                    (axis == GamepadStickAxis::RightX ? aimStick.x
-                                                      : aimStick.y) =
-                        axis == GamepadStickAxis::RightX ? value : -value;
-                    return true;
-                }});
-    }
 }
 
 void MainWindow::determineUiEnvironment()

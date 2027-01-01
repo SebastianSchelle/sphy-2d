@@ -102,6 +102,17 @@ inline vec2 getEntityVel(ecs::PtrHandle* ptrHandle,
     return parVel;
 }
 
+/** Invalid if the ship is currently in another sector */
+inline GenericHandle getParentFaction(ecs::PtrHandle* ptrHandle,
+                                      world::Sector* sector,
+                                      const ecs::EntityId& parent)
+{
+    const auto slot = ptrHandle->registryMapping->getEntity(parent);
+    return slot && slot->sectorId == sector->getId()
+               ? getFaction(*sector->getRegistry()->getRegistry(), slot->entity)
+               : GenericHandle::Invalid();
+}
+
 std::optional<float> calcTurretAimAngle(PtrHandle* ptrHandle,
                                         entt::registry* reg,
                                         const gobj::mdata::Turret& turretData,
@@ -414,7 +425,9 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                                     .collExcept = module.parent,
                                     .proj = projectileData.projectile,
                                     .vel = parVel + vel,
-                                    .lifetimeMax = proj->lifetime});
+                                    .lifetimeMax = proj->lifetime,
+                                    .faction = getParentFaction(
+                                        ptrHandle, sector, module.parent)});
                             ptrHandle->events->pushLocal(
                                 ptrHandle,
                                 sector->getId(),
@@ -433,7 +446,6 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                         break;
                     case def::TurretType::Laser:
                     {
-                        using LState = Turret::LaserData::LaserState;
                         gobj::mdata::Turret::LaserData& laserData =
                             std::get<gobj::mdata::Turret::LaserData>(
                                 libTurretData.data);
@@ -443,14 +455,11 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                         const bool fire =
                             turret.fireMode != Turret::FireMode::None
                             && turret.isFiring;
-                        if (laserState.state == LState::Off)
+                        const bool wasFiring = laserState.charge.firing;
+                        if (laserState.charge.update(
+                                fire, laserData.onTime, laserData.offTime, dt))
                         {
-                            if ((laserState.timer >= 0.0f
-                                 && laserData.offTime > 0.0001f))
-                            {
-                                laserState.timer -= dt;
-                            }
-                            else if (fire)
+                            if (!wasFiring)
                             {
                                 vec2 exit;
                                 float rot;
@@ -459,16 +468,18 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                                          libTurretData.barrelExits[0],
                                          exit,
                                          rot);
-                                laserState.beam =
-                                    sector->spawnOpool<opool::Beam>(
-                                        ptrHandle,
-                                        opool::Beam{
-                                            .origin{.pos = exit, .rot = rot},
-                                            .collExcept = module.parent,
-                                            .beam = laserData.beam,
-                                            .turret =
-                                                moduleHandle.toGenericHandle(),
-                                            .startTime = ptrHandle->simTime});
+                                laserState
+                                    .beam = sector->spawnOpool<opool::Beam>(
+                                    ptrHandle,
+                                    opool::Beam{
+                                        .origin{.pos = exit, .rot = rot},
+                                        .collExcept = module.parent,
+                                        .beam = laserData.beam,
+                                        .turret =
+                                            moduleHandle.toGenericHandle(),
+                                        .startTime = ptrHandle->simTime,
+                                        .faction = getParentFaction(
+                                            ptrHandle, sector, module.parent)});
                                 // The stop event is created by sysBeamPhysics
                                 ptrHandle->events->pushLocal(
                                     ptrHandle,
@@ -482,17 +493,9 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                                             moduleHandle.toGenericHandle(),
                                         .pos = exit,
                                         .dir = fireDirection(rot)});
-                                laserState.timer = laserData.onTime;
-                                laserState.state = LState::On;
                             }
-                        }
-                        else
-                        {
-                            if ((laserState.timer >= 0.0f
-                                 || laserData.offTime <= 0.0001f)
-                                && fire)
+                            else
                             {
-                                laserState.timer -= dt;
                                 auto* beam =
                                     sector->beamPool.getObject(laserState.beam);
                                 if (beam)
@@ -508,12 +511,10 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                                     beam->origin.rot = rot;
                                 }
                             }
-                            else
-                            {
-                                sector->beamPool.destroyObject(laserState.beam);
-                                laserState.timer = laserData.offTime;
-                                laserState.state = LState::Off;
-                            }
+                        }
+                        else if (wasFiring)
+                        {
+                            sector->beamPool.destroyObject(laserState.beam);
                         }
                     }
                     break;
@@ -544,7 +545,9 @@ void sysCollectorImpl(world::Sector* sector,
             if (collector.currTarget != GenericHandle32::Invalid())
             {
                 auto* item = sector->itemPool.getObject(collector.currTarget);
-                if (item)
+                // Else it is the item of another ship: after a change of the
+                // sector the handle belongs to the wrong pool
+                if (item && item->claim.grabbedBy == module.parent)
                 {
                     gobj::ModuleHandle moduleHandle = module.moduleHandle;
                     gobj::Module* moduleItem =
@@ -574,6 +577,7 @@ void sysCollectorImpl(world::Sector* sector,
                             sector->beamPool.getObject(collector.beamHandle);
                         if (beam)
                         {
+                            item->claim.grab(module.parent, ptrHandle->simTime);
                             beam->origin.pos = transform.pos;
                             beam->point2 = item->transform.pos;
                             item->vel = glm::normalize(transform.pos
@@ -626,6 +630,9 @@ void sysCollectorImpl(world::Sector* sector,
                         opool::ItemHandle::Invalid();
                     float dist2 = INFINITY;
                     opool::Item* selectedItem;
+                    const long now = ptrHandle->simTime;
+                    const auto faction =
+                        getParentFaction(ptrHandle, sector, module.parent);
                     sector->queryBroadphase(
                         aabb,
                         [reg,
@@ -634,6 +641,9 @@ void sysCollectorImpl(world::Sector* sector,
                          &transform,
                          range,
                          &beam,
+                         &module,
+                         &faction,
+                         now,
                          &dist2,
                          &selectedItemHandle,
                          &selectedItem](const world::BpUserData& data)
@@ -642,7 +652,10 @@ void sysCollectorImpl(world::Sector* sector,
                             {
                                 opool::ItemHandle ih = data.data.itemHandle;
                                 auto item = sector->itemPool.getObject(ih);
-                                if (item && !item->reserved)
+                                // Also not by two beams of the same ship
+                                if (item && !item->claim.isGrabbed(now)
+                                    && item->claim.canCollect(
+                                        module.parent, faction, now))
                                 {
                                     float dist2loc = glm::length2(
                                         item->transform.pos - transform.pos);
@@ -658,7 +671,7 @@ void sysCollectorImpl(world::Sector* sector,
                         });
                     if (dist2 != INFINITY)
                     {
-                        selectedItem->reserved = true;
+                        selectedItem->claim.grab(module.parent, now);
                         collector.currTarget =
                             selectedItemHandle.toGenericHandle();
                         collector.beamHandle =

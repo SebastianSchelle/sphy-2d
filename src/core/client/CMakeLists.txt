@@ -25,8 +25,10 @@ set(CLIENT_INC_PUBLIC
 set(CLIENT_SOURCES
     client.cpp
     audio/audio-engine.cpp
+    audio/music-player.cpp
     model.cpp
     debug-overlay.cpp
+    task-paths.cpp
     main.cpp
     save-manager.cpp
     win/main-window.cpp

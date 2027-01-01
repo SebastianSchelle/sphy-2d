@@ -35,48 +35,60 @@ bool ModManager::loadShaders(PtrHandles& ptrHandles,
         LG_E("Failed to load shaders: invalid node; expected a map");
         return false;
     }
-    for (YAML::const_iterator it = shaders.begin(); it != shaders.end(); ++it)
-    {
-        if (it->first.IsScalar() && it->second.IsMap())
+    // The render thread already uses the shaders which are loaded
+    return dispatchUiBool(
+        ptrHandles,
+        [&]()
         {
-            try
+            for (YAML::const_iterator it = shaders.begin(); it != shaders.end();
+                 ++it)
             {
-                const std::string shaderName = it->first.as<std::string>();
-                const std::string vsPath = modInfo.modDir + "/shader/"
-                                           + it->second["vs"].as<std::string>();
-                const std::string fsPath = modInfo.modDir + "/shader/"
-                                           + it->second["fs"].as<std::string>();
-                ptrHandles.renderEngine->loadShader(shaderName, vsPath, fsPath);
+                if (it->first.IsScalar() && it->second.IsMap())
+                {
+                    try
+                    {
+                        const std::string shaderName =
+                            it->first.as<std::string>();
+                        const std::string vsPath =
+                            modInfo.modDir + "/shader/"
+                            + it->second["vs"].as<std::string>();
+                        const std::string fsPath =
+                            modInfo.modDir + "/shader/"
+                            + it->second["fs"].as<std::string>();
+                        ptrHandles.renderEngine->loadShader(
+                            shaderName, vsPath, fsPath);
+                    }
+                    catch (const YAML::Exception& e)
+                    {
+                        LG_E("Failed to parse shader node: {}", e.what());
+                        return false;
+                    }
+                    catch (const std::exception& e)
+                    {
+                        LG_E("Failed to load shader '{}': {}",
+                             it->first.as<std::string>(),
+                             e.what());
+                        return false;
+                    }
+                }
+                else
+                {
+                    LG_E(
+                        "Failed to load shader: invalid node; shader entry "
+                        "should be a "
+                        "map with a scalar key");
+                    return false;
+                }
             }
-            catch (const YAML::Exception& e)
-            {
-                LG_E("Failed to parse shader node: {}", e.what());
-                return false;
-            }
-            catch (const std::exception& e)
-            {
-                LG_E("Failed to load shader '{}': {}",
-                     it->first.as<std::string>(),
-                     e.what());
-                return false;
-            }
-        }
-        else
-        {
-            LG_E(
-                "Failed to load shader: invalid node; shader entry should be a "
-                "map with a scalar key");
-            return false;
-        }
-    }
-    return true;
+            return true;
+        });
 }
 
 
 bool ModManager::loadAnimationClient(PtrHandles& ptrHandles,
-                         const string& name,
-                         const string& atlasPath,
-                         const string& skelPath)
+                                     const string& name,
+                                     const string& atlasPath,
+                                     const string& skelPath)
 {
     auto *si = ptrHandles.spineIntegration;
     auto anim = si->loadAnimationBinary(atlasPath, skelPath);

@@ -45,7 +45,8 @@ template <class T> class DocumentStack
         return {"", T{}};
     }
 
-    std::pair<string, T> top()
+    /** Only if the stack is not empty */
+    const string& topId() const
     {
         return stack.back().first;
     }
@@ -71,7 +72,10 @@ template <class T> class DocumentStack
 
     void hide()
     {
-        hideDoc(stack.back().first);
+        if (!stack.empty())
+        {
+            hideDoc(stack.back().first);
+        }
     }
 
     void clear()

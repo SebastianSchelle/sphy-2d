@@ -28,6 +28,7 @@
 #include <optional>
 #include <random>
 #include <std-inc.hpp>
+#include <task-paths.hpp>
 #include <thruster-fire.hpp>
 #include <tuple>
 #include <world.hpp>
@@ -100,6 +101,9 @@ enum class AfterConnectState
 
 struct ClientTransform
 {
+    // A ship must not blink when the server or the network is slow
+    static constexpr long MAX_EXTRAPOLATION = 250000;  // [us]
+
     ecs::Transform tr;
     uint32_t sectorId;
 
@@ -141,6 +145,7 @@ typedef InterpolData<ClientTransform> TransformHist;
 /** Local thrust of a ship, delayed like its transform */
 struct ClientThrust
 {
+    static constexpr long MAX_EXTRAPOLATION = 250000;  // [us]
     vec2 thrust;
 
     struct ExtraParam
@@ -149,7 +154,8 @@ struct ClientThrust
     ClientThrust
     mix(const ClientThrust& other, float alpha, const ExtraParam&) const
     {
-        return {glm::mix(thrust, other.thrust, alpha)};
+        // Late samples: no reason to continue the change
+        return {glm::mix(thrust, other.thrust, std::min(alpha, 1.0f))};
     }
 };
 typedef InterpolData<ClientThrust> ThrustHist;
@@ -381,6 +387,10 @@ class Model
 
     /** Frames with information for selected and hovered ships */
     void drawSelection(gfx::RenderEngine& renderer);
+    /** Tasks of the selected ships */
+    void drawTaskPaths(gfx::RenderEngine& renderer);
+    /** Only if the selection has changed */
+    void subscribeTaskPaths();
     void drawSelectionFrame(gfx::RenderEngine& renderer,
                             ecs::EntityId entityId,
                             bool selected);
@@ -546,6 +556,8 @@ class Model
 
     dbgdraw::Overlays overlays = dbgdraw::NoOverlays;
     DebugOverlay debugOverlay;
+    TaskPaths taskPaths;
+    std::vector<ecs::EntityId> taskPathShips;  // subscribed
     EventQueue eventQueue;
     struct
     {

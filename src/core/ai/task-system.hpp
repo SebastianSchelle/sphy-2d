@@ -4,9 +4,13 @@
 #include <free-vector.hpp>
 #include <ptr-handle.hpp>
 #include <std-inc.hpp>
+#include <target-list.hpp>
 #include <task-attack.hpp>
 #include <task-basic.hpp>
+#include <task-collect.hpp>
+#include <task-escort.hpp>
 #include <task-hunt.hpp>
+#include <task-mine.hpp>
 #include <task-turret.hpp>
 #include <task.hpp>
 
@@ -24,6 +28,9 @@ using TaskData = std::variant<Idle,
                               Follow,
                               Attack,
                               Hunt,
+                              Escort,
+                              SectorMine,
+                              SectorCollect,
                               DebugLog,
                               Turret>;
 }  // namespace taskdata
@@ -39,10 +46,29 @@ class TaskStack
     void addTaskLast(const taskdata::TaskData& task);
     void addTaskReplaceAll(const taskdata::TaskData& task);
     void setDefaultTask(const taskdata::TaskData& defaultTask);
+    /** Also ends the last default task if it is already running */
+    void replaceDefaultTask(const taskdata::TaskData& defaultTask);
     /** nullptr if there is only the default task, which is not started yet */
     taskdata::TaskData* getCurrentTask()
     {
         return tasks.empty() ? nullptr : &tasks.back();
+    }
+    /**
+     * In the order of execution, the current one first. The default task is the
+     * last one, except if it is already running.
+     */
+    template <typename F> void forEachTask(F&& function) const
+    {
+        bool defaultRuns = false;
+        for (auto it = tasks.rbegin(); it != tasks.rend(); ++it)
+        {
+            defaultRuns |= it->index() == defaultTask.index();
+            function(*it);
+        }
+        if (!defaultRuns)
+        {
+            function(defaultTask);
+        }
     }
 
   private:
@@ -75,9 +101,15 @@ class TaskSystem
     TaskStackHandle moveTaskStackTo(TaskStackHandle stackHandle,
                                     TaskSystem& targetSystem);
     void destroyTaskStack(TaskStackHandle stackHandle);
+    /** For findEnemy(), the tasks of a sector run one after another */
+    TargetList& getTargets()
+    {
+        return targets;
+    }
 
   private:
     con::FreeVec<TaskStack> taskStacks;
+    TargetList targets;
 };
 
 

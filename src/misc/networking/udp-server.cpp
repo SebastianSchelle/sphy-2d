@@ -8,6 +8,7 @@ UdpServer::UdpServer(boost::asio::io_context& io_context, int port, ReceiveCallb
     : socket_(io_context, udp::endpoint(udp::v4(), port)),
       receiveCallback(receiveCallback)
 {
+    setUdpBufferSizes(socket_);
     startReceive();
 }
 
@@ -63,10 +64,12 @@ void UdpServer::handleReceive(const boost::system::error_code& error,
 void UdpServer::sendMessage(udp::endpoint endpoint,
                             const std::vector<uint8_t>& data)
 {
+    // Has to exist until it is sent
+    auto buffer = std::make_shared<std::vector<uint8_t>>(data);
     socket_.async_send_to(
-        boost::asio::buffer(data),
+        boost::asio::buffer(*buffer),
         endpoint,
-        [this, endpoint](const boost::system::error_code& ec, std::size_t bytes)
+        [buffer](const boost::system::error_code& ec, std::size_t bytes)
         {
             if (ec)
             {

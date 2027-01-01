@@ -6,6 +6,7 @@
 #include "localisation.hpp"
 #include "process.hpp"
 #include "ptr-handle.hpp"
+#include "right-stick.hpp"
 #include "save-manager.hpp"
 #include "spine-integration.hpp"
 #include "std-inc.hpp"
@@ -23,6 +24,7 @@
 #include <mod-manager.hpp>
 #include <modding-tools.hpp>
 #include <model.hpp>
+#include <music-player.hpp>
 #include <mutex>
 #include <optional>
 #include <render/render-engine.hpp>
@@ -172,6 +174,8 @@ class MainWindow
     void setupThirdPersonCtrl();
     void setupMapCtrl();
     void setupGeneralCtrl();
+    void setupMenuCtrl();
+    void setupZoomCtrl();
     void determineUiEnvironment();
     /** Creates a new world if worldConf is set, else the save is used */
     void startLocalServer(const string& savedir, const string& worldConf = "");
@@ -185,7 +189,8 @@ class MainWindow
     // The controller was used after the mouse, shows the crosshair
     bool controllerUsed = false;
     vec2 lastUsedMousePos = vec2(0.0f, 0.0f);
-    vec2 aimStick = vec2(0.0f, 0.0f);  // y: down
+    RightStick rightStick;
+    float gamepadZoomSpeed = 10.0f;  // [zoom-steps/s]
     // Object under the pointer when the right button was pressed (map mode)
     std::optional<sphyc::InteractTarget> interactTarget;
     gfx::RenderEngine renderEngine;
@@ -195,6 +200,7 @@ class MainWindow
     sphy::CmdLinOptionsClient options;
     mod::ModManager modManager;
     audio::AudioEngine audioEngine;
+    audio::MusicPlayer musicPlayer;
     ui::UserInterface userInterface;
     modding::ModdingTools moddingTools;
     AtlasDebugView atlasDebug;

@@ -164,7 +164,39 @@ ShipSetup::Task readTask(const YAML::Node& node)
     {
         return ShipSetup::Task::Hunt;
     }
+    if (task == "sector-mine")
+    {
+        return ShipSetup::Task::SectorMine;
+    }
+    if (task == "sector-collect")
+    {
+        return ShipSetup::Task::SectorCollect;
+    }
     fail(node, "unknown task " + task);
+}
+
+/** Value of an enum, the names are written as sector-mine for SectorMine */
+template <class T>
+void readEnum(const YAML::Node& node,
+              const char* key,
+              T& value,
+              std::initializer_list<std::pair<const char*, T>> names)
+{
+    string name;
+    read(node, key, name);
+    if (!node[key])
+    {
+        return;
+    }
+    for (const auto& [valueName, val] : names)
+    {
+        if (name == valueName)
+        {
+            value = val;
+            return;
+        }
+    }
+    fail(node[key], string("unknown ") + key + " " + name);
 }
 
 void readArrive(const YAML::Node& node, ShipSetup::Waypoint& waypoint)
@@ -198,6 +230,79 @@ void readArrive(const YAML::Node& node, ShipSetup::Waypoint& waypoint)
     }
 }
 
+ShipSetup readShipData(const YAML::Node& node);
+
+ShipSetup readSubordinate(const YAML::Node& node)
+{
+    using ecs::EscortBehaviour;
+    using ecs::Occupation;
+    checkKeys(node,
+              {"recipe",
+               "count",
+               "occupation",
+               "behaviour",
+               "turrets",
+               "hull",
+               "shield",
+               "cargo",
+               "tactics",
+               "subordinates"});
+    ShipSetup ship = readShipData(node);
+    if (ship.recipe.empty())
+    {
+        fail(node, "subordinates need a recipe");
+    }
+    readEnum(node,
+             "occupation",
+             ship.occupation,
+             {{"escort", Occupation::Escort},
+              {"idle", Occupation::Idle},
+              {"sector-mine", Occupation::SectorMine},
+              {"sector-collect", Occupation::SectorCollect},
+              {"sector-patrol", Occupation::SectorPatrol},
+              {"hunt", Occupation::Hunt}});
+    readEnum(node,
+             "behaviour",
+             ship.behaviour,
+             {{"hold", EscortBehaviour::Hold},
+              {"defend", EscortBehaviour::Defend},
+              {"intercept", EscortBehaviour::Intercept}});
+    if (node["behaviour"] && ship.occupation != Occupation::Escort)
+    {
+        fail(node, "only escorts have a behaviour");
+    }
+    return ship;
+}
+
+void readSubordinates(const YAML::Node& node, ShipSetup& ship)
+{
+    using def::FormationType;
+    checkKeys(node, {"formation", "margin", "max-dist", "ships"});
+    readEnum(node,
+             "formation",
+             ship.formation,
+             {{"wedge", FormationType::Wedge},
+              {"column", FormationType::Column},
+              {"line", FormationType::Line}});
+    read(node, "margin", ship.formationMargin);
+    if (!(ship.formationMargin >= 0.0f))
+    {
+        fail(node, "margin can not be negative");
+    }
+    read(node, "max-dist", ship.formationMaxDist);
+    if (!(ship.formationMaxDist > 0.0f))
+    {
+        fail(node, "max-dist has to be positive");
+    }
+    forEach(node["ships"],
+            [&ship](const YAML::Node& sub)
+            { ship.subordinates.push_back(readSubordinate(sub)); });
+    if (ship.subordinates.empty())
+    {
+        fail(node, "subordinates without ships");
+    }
+}
+
 ShipSetup readShip(const YAML::Node& node)
 {
     checkKeys(node,
@@ -209,8 +314,16 @@ ShipSetup readShip(const YAML::Node& node)
                "turrets",
                "hull",
                "shield",
-               "cargo"},
+               "cargo",
+               "tactics",
+               "subordinates"},
               true);
+    return readShipData(node);
+}
+
+/** The keys have to be checked before */
+ShipSetup readShipData(const YAML::Node& node)
+{
     ShipSetup ship;
     ship.place = readPlacement(node);
     read(node, "recipe", ship.recipe);
@@ -274,6 +387,13 @@ ShipSetup readShip(const YAML::Node& node)
             fail(turrets, "turrets can be active, player or off");
         }
     }
+    readEnum(node,
+             "tactics",
+             ship.tactics,
+             {{"hit-and-run", ecs::AttackTactics::HitAndRun},
+              {"strafe", ecs::AttackTactics::Strafe},
+              {"keep-range", ecs::AttackTactics::KeepRange},
+              {"broadside", ecs::AttackTactics::Broadside}});
     if (const YAML::Node cargo = node["cargo"])
     {
         if (!cargo.IsMap())
@@ -287,6 +407,10 @@ ShipSetup readShip(const YAML::Node& node)
             read(cargo, item.c_str(), quantity);
             ship.cargo.emplace_back(item, quantity);
         }
+    }
+    if (const YAML::Node subordinates = node["subordinates"])
+    {
+        readSubordinates(subordinates, ship);
     }
     return ship;
 }

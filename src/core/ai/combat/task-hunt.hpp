@@ -17,7 +17,6 @@ struct Hunt
 
     struct Config
     {
-        AttackTactics tactics = AttackTactics::HitAndRun;
     };
     struct State
     {
@@ -25,10 +24,6 @@ struct Hunt
     };
     Config config;
     State state;
-
-  private:
-    /** A close enemy, Invalid if there is none */
-    static ecs::EntityId findTarget(TaskFunArgs* args);
 };
 
 }  // namespace taskdata

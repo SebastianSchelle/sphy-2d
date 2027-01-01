@@ -33,6 +33,32 @@ std::optional<GamepadInput> parseGamepadInput(const string& name)
     return std::nullopt;
 }
 
+std::optional<GamepadBinding> GamepadBinding::parse(const string& name)
+{
+    uint8_t modifiers = 0;
+    string button = name;
+    for (size_t end; (end = button.find('+')) != string::npos;)
+    {
+        const auto modifier = parseGamepadInput(button.substr(0, end));
+        if (modifier == GamepadInput::LeftBumper)
+        {
+            modifiers |= LEFT_BUMPER;
+        }
+        else if (modifier == GamepadInput::RightBumper)
+        {
+            modifiers |= RIGHT_BUMPER;
+        }
+        else
+        {
+            return std::nullopt;
+        }
+        button = button.substr(end + 1);
+    }
+    const auto input = parseGamepadInput(button);
+    return input ? std::optional(GamepadBinding(*input, modifiers))
+                 : std::nullopt;
+}
+
 InputEvent::Identifier
 InputEvent::Key::encodeIdentifier(Environment environment,
                                   uint16_t key,
@@ -73,20 +99,21 @@ void InputEvent::Key::decodeIdentifier(Identifier identifier,
 
 InputEvent::Identifier
 InputEvent::GamepadButton::encodeIdentifier(Environment environment,
-                                            GamepadInput button,
+                                            const GamepadBinding& binding,
                                             uint8_t action)
 {
     // Same layout as for the keys
     return Identifier(
         (static_cast<uint32_t>(environment) & 0x3f)
         | ((static_cast<uint32_t>(Type::GamepadButton) & 0x1f) << 6)
-        | (static_cast<uint32_t>(button) << 11) | ((action & 0x3) << 26));
+        | (static_cast<uint32_t>(binding.button) << 11)
+        | ((binding.modifiers & 0x3f) << 20) | ((action & 0x3) << 26));
 }
 
 InputEvent::Identifier
 InputEvent::GamepadButton::encodeIdentifier(Environment environment) const
 {
-    return encodeIdentifier(environment, button, action);
+    return encodeIdentifier(environment, binding, action);
 }
 
 InputEvent::Identifier
@@ -155,11 +182,12 @@ void UserInput::addAction(
     InputAction configured = action;
     if (buttonConfig)
     {
-        std::optional<GamepadInput> button;
+        std::optional<GamepadBinding> button;
         std::erase_if(configured.bindings,
                       [&button](const InputAction::Binding& binding)
                       {
-                          const auto* pad = std::get_if<GamepadInput>(&binding);
+                          const auto* pad =
+                              std::get_if<GamepadBinding>(&binding);
                           if (pad && !button)
                           {
                               button = *pad;
@@ -225,7 +253,7 @@ void UserInput::addBinding(const std::shared_ptr<ActionState>& state,
                                 .callback = std::move(clb)});
         }
         return InputEvent::Event(InputEvent::GamepadButton{
-            .button = std::get<GamepadInput>(action.bindings[idx]),
+            .binding = std::get<GamepadBinding>(action.bindings[idx]),
             .action = act,
             .callback = std::move(clb)});
     };

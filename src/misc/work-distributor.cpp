@@ -24,9 +24,13 @@ WorkDistributor::~WorkDistributor()
 
 void WorkDistributor::init(int numThreads)
 {
+    // All of them first, the threads must not see a vector which still grows
     for (int i = 0; i < numThreads; i++)
     {
         workQueues.push_back(ConcurrentQueue<WorkFunction>());
+    }
+    for (int i = 0; i < numThreads; i++)
+    {
         threads.push_back(std::thread(&WorkDistributor::run, this, i));
     }
 }
@@ -60,9 +64,18 @@ void WorkDistributor::addWork(WorkFunction work, int preferredThreadId)
         nextQueueIdx++;
     }
 
-    workQueues[queueIdx].enqueue(std::move(work));
     pendingTasks.fetch_add(1, std::memory_order_release);
-    stateCv.notify_one();
+    workQueues[queueIdx].enqueue(std::move(work));
+    bool notify;
+    {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        notify = awake;  // else awaken() does it
+    }
+    if (notify)
+    {
+        // All, as only the thread of the queue can do it
+        stateCv.notify_all();
+    }
 }
 
 void WorkDistributor::run(int threadId)
@@ -84,14 +97,16 @@ void WorkDistributor::run(int threadId)
         }
 
         std::unique_lock<std::mutex> lock(stateMutex);
-        stateCv.wait(
-            lock,
-            [this]()
-            {
-                return stopRequested
-                       || (awake
-                           && pendingTasks.load(std::memory_order_acquire) > 0);
-            });
+        stateCv.wait(lock,
+                     [this, threadId]()
+                     {
+                         // Not pendingTasks: threads without work would run in
+                         // circles and slow down the others until all of them
+                         // are ready
+                         return stopRequested
+                                || (awake
+                                    && workQueues[threadId].size_approx() > 0);
+                     });
         if (stopRequested)
         {
             return;

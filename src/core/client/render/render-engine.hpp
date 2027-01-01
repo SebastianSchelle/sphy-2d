@@ -179,6 +179,7 @@ class RenderEngine
     void setScissorRegionEnabled(bool enabled);
     void setTransform(const glm::mat4& transform);
 
+    /** @param amount  number of zoom-steps, > 0: closer */
     void zoom(float amount, const vec2& curserPx, bool instant = false);
     void panWorld(PanDirection dirX, PanDirection dirY);
     void panWorld(const glm::vec2& delta);
@@ -357,6 +358,8 @@ class RenderEngine
     void drawCrosshair(const vec2& pos, float lock, uint32_t colorABGR);
     /** Dust clouds of the world, below or above all objects */
     void drawSpaceDust(bool front);
+    /** Stars and drifting clouds while there is no world yet */
+    void drawLoadingBackground();
     void drawFullScreenTriangles(bgfx::ViewId viewId,
                                  ShaderHandle shaderHandle);
     void drawBlueprintGridBackground(bgfx::ViewId viewId,
@@ -462,8 +465,6 @@ class RenderEngine
     ShaderHandle shaderHandleMuzzle = ShaderHandle::Invalid();
     ShaderHandle shaderHandleSelection = ShaderHandle::Invalid();
     ShaderHandle shaderHandleCrosshair = ShaderHandle::Invalid();
-    ShaderHandle shaderHandleDustBack = ShaderHandle::Invalid();
-    ShaderHandle shaderHandleDustFront = ShaderHandle::Invalid();
     TextureHandle textureHandleFallback = TextureHandle::Invalid();
 
     tim::Timepoint startTime;
@@ -515,6 +516,11 @@ class RenderEngine
     int32_t activeSectorX = 0;
     int32_t activeSectorY = 0;
     StarParallax starParallax;
+    void drawDustLayers(bool front,
+                        const glm::dvec2& camera,
+                        float metersPerPx,
+                        float strength);
+
     float spaceDustStrength = 1.0f;
     float spaceDustSize = 6000.0f;  // [m]
     // Of the current frame

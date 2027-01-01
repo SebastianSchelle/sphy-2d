@@ -19,6 +19,8 @@ enum class Bus : uint8_t
     Sfx,
     Ui,
     Ambience,
+    Music,
+    Voice,
     NumBuses
 };
 constexpr size_t kNumBuses = static_cast<size_t>(Bus::NumBuses);

@@ -96,8 +96,8 @@ struct HullState
 };
 
 /**
- * A ship was destroyed and is a wreck from now on, see ecs::wreck. Sent to all
- * clients.
+ * A ship was destroyed and is a wreck from now on, see ecs::wreck. Sent again
+ * with a short duration if the wreck itself is destroyed. Sent to all clients.
  */
 struct ShipWrecked
 {

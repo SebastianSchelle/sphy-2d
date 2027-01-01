@@ -58,6 +58,8 @@ struct Turret
     TaskFunResult funPlayer(TaskFunArgs* args);
     TaskFunResult funMine(TaskFunArgs* args);
     TaskFunResult funAttack(TaskFunArgs* args);
+    /** False if the order is over, then the turret is switched off */
+    static bool checkOrder(TaskFunArgs* args, uint32_t endFrame);
 
     struct ConfigNone
     {
@@ -67,6 +69,7 @@ struct Turret
     };
     struct ConfigMine
     {
+        uint32_t endFrame = 0;  // as ConfigAttack, 0: no order, mines forever
     };
     struct ConfigAttack
     {
@@ -84,6 +87,8 @@ struct Turret
         Mode::None,
         ConfigNone{},
     };
+    /** Ordered by the ship, else the turret acts on its own */
+    bool isOrder() const;
 
     struct StateNone
     {

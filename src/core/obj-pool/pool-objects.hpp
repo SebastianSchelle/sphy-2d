@@ -19,8 +19,54 @@ struct Projectile
     vec2 vel;
     float lifetimeMax;
     float lifetime = 0.0f;
+    // Of the shooter, which may not exist anymore when something is hit
+    GenericHandle faction = GenericHandle::Invalid();
 };
 using ProjectileHandle = typename con::FreeVec<Projectile>::Handle;
+
+/** Who is allowed to collect an item. Times are server times [us]. */
+struct ItemClaim
+{
+    // A beam has to grab the item again within this time. So nobody has to
+    // release it, e.g. if the ship is destroyed or leaves the sector.
+    static constexpr long kGrabTime = 500000;
+
+    GenericHandle faction = GenericHandle::Invalid();
+    long reservedUntil = 0;
+    ecs::EntityId grabbedBy = ecs::EntityId::Invalid();
+    long grabbedUntil = 0;
+
+    /** For a faction, e.g. because it has mined the item */
+    void reserve(const GenericHandle& forFaction, long now, long duration)
+    {
+        if (forFaction != GenericHandle::Invalid() && duration > 0)
+        {
+            faction = forFaction;
+            reservedUntil = now + duration;
+        }
+    }
+    /** By the tractor beam of a ship, has to be repeated */
+    void grab(const ecs::EntityId& ship, long now)
+    {
+        grabbedBy = ship;
+        grabbedUntil = now + kGrabTime;
+    }
+    bool isReserved(long now) const
+    {
+        return now < reservedUntil;
+    }
+    bool isGrabbed(long now) const
+    {
+        return now < grabbedUntil;
+    }
+    bool canCollect(const ecs::EntityId& ship,
+                    const GenericHandle& shipFaction,
+                    long now) const
+    {
+        return (!isReserved(now) || shipFaction == faction)
+               && (!isGrabbed(now) || ship == grabbedBy);
+    }
+};
 
 struct Item
 {
@@ -36,7 +82,7 @@ struct Item
     float lifetimeMax;
     float lifetime = 0.0f;
     int32_t proxyId = INVALID_PROXY_ID;
-    bool reserved;
+    ItemClaim claim;
 };
 using ItemHandle = typename con::FreeVec<Item>::Handle;
 
@@ -52,6 +98,7 @@ struct Beam
     // beam was switched on. Invalid for beams without turret (collectors).
     GenericHandle turret = {0, 0};
     long startTime = 0;
+    GenericHandle faction = GenericHandle::Invalid();  // of the ship
 };
 using BeamHandle = typename con::FreeVec<Beam>::Handle;
 

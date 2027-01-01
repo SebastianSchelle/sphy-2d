@@ -5,6 +5,7 @@
 #include <comp-phy.hpp>
 #include <lib-item.hpp>
 #include <memory>
+#include <pool-objects.hpp>
 #include <std-inc.hpp>
 #include <target-tracker.hpp>
 #include <task.hpp>
@@ -128,7 +129,8 @@ struct Goto
 
 /**
  * Flies to an item of the item pool and puts it into the storage. Aborted if
- * the item does not exist anymore or if not a single piece of it fits.
+ * the item does not exist anymore, if not a single piece of it fits or if it
+ * belongs to somebody else, see opool::ItemClaim.
  */
 struct CollectItem
 {
@@ -148,6 +150,7 @@ struct CollectItem
         bool exists = true;
         vec2 pos;
         gobj::ItemHandle type = gobj::ItemHandle::Invalid();
+        opool::ItemClaim claim;
     };
     struct State
     {

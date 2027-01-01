@@ -1,7 +1,11 @@
 #include "coll-avoidance.hpp"
+#include <combat-stance.hpp>
+#include <fast-bodies.hpp>
+#include <formation-def.hpp>
 #include <gtest/gtest.h>
 #include <hit-and-run.hpp>
 #include <random>
+#include <target-list.hpp>
 
 using namespace ecs;
 
@@ -370,6 +374,238 @@ TEST(Navigation, ThrustFadesOutAtHighestSpeed)
     EXPECT_EQ(effect({99, 0}, 1000), 1.0f);
 }
 
+TEST(Navigation, ThrustIsSmoothAtTheSpeedLimit)
+{
+    constexpr float kMass = 100.0f;
+    constexpr float kDrag = 0.1f;
+    const vec2 thrust(0, 5000);  // 50 m/s^2, the drag allows 500 m/s
+    for (const float maxSpd : {100.0f, 300.0f, 1000.0f})
+    {
+        vec2 vel(0.0f);
+        float last = 0.0f;
+        for (int i = 0; i < 120 * 60; ++i)
+        {
+            const float used =
+                nav::limitThrust(thrust, vel, kMass, maxSpd, kDrag, kDt).y;
+            vel.y += (used / kMass - kDrag * vel.y) * kDt;
+            ASSERT_LE(vel.y, maxSpd + 0.01f);
+            if (i > 60 * 60)
+            {
+                ASSERT_NEAR(used, last, 5.0f) << maxSpd;
+            }
+            last = used;
+        }
+        // Holds the speed
+        EXPECT_NEAR(vel.y, std::min(500.0f, maxSpd), 1.0f);
+        // Other directions are always possible
+        const vec2 brake =
+            nav::limitThrust(-thrust, vel, kMass, maxSpd, kDrag, kDt);
+        EXPECT_EQ(brake, -thrust);
+        const vec2 side =
+            nav::limitThrust({5000, 0}, vel, kMass, maxSpd, kDrag, kDt);
+        EXPECT_NEAR(side.x, 5000.0f, 1.0f);
+    }
+}
+
+TEST(CombatStance, ShowsTheSideWithMostTurrets)
+{
+    constexpr float kDeg = M_PIf / 180.0f;
+    const auto arc = [](float mount, float limit)
+    {
+        return ai::TurretArc{
+            .mount = mount * kDeg, .min = -limit * kDeg, .max = limit * kDeg};
+    };
+    // Front and back
+    const vector<ai::TurretArc> both = {arc(0, 110), arc(180, 110)};
+    EXPECT_NEAR(
+        std::fabs(ai::chooseBearing(both, 0.0f, M_PIf)), 90.0f * kDeg, 1e-3f);
+    EXPECT_EQ(ai::chooseBearing({arc(0, 110), arc(0, 180)}, 0.0f, M_PIf), 0.0f);
+
+    // Only the right side is armed
+    ai::CombatStance stance;
+    const auto result = stance.update(ecs::AttackTactics::Broadside,
+                                      {.toTarget = {0, 300},
+                                       .rot = 0.3f,
+                                       .size = 30,
+                                       .range = 400,
+                                       .maxAcc = {20, 40},
+                                       .time = 1},
+                                      {arc(-90, 50), arc(-90, 50), arc(0, 180)},
+                                      1);
+    EXPECT_NEAR(result.stance.bearing, -90.0f * kDeg, 1e-3f);
+    EXPECT_GT(result.stance.orbitSpd, 10.0f);  // forwards
+}
+
+TEST(FastBodies, VisitsAllReachableBodies)
+{
+    constexpr float kHorizon = 5.0f;
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<float> coord(-50000.0f, 50000.0f);
+    std::uniform_real_distribution<float> spd(-300.0f, 300.0f);
+    vector<world::FastBody> all;
+    world::FastBodies bodies;
+    for (uint32_t i = 0; i < 2000; ++i)
+    {
+        const vec2 pos(coord(rng), 0.02f * coord(rng));
+        const con::AABB aabb{.lower = pos - vec2(20, 20),
+                             .upper = pos + vec2(20, 20)};
+        const vec2 vel(spd(rng), spd(rng));
+        all.push_back({.id = ecs::EntityId(i, 0),
+                       .aabb = aabb,
+                       .path = aabb.sweep(vel, kHorizon),
+                       .vel = vel});
+        bodies.add(all.back(), kHorizon);
+    }
+    bodies.sort();
+    size_t visited = 0;
+    size_t reachable = 0;
+    for (int i = 0; i < 100; ++i)
+    {
+        const vec2 pos(coord(rng), 0.0f);
+        const con::AABB area{.lower = pos - vec2(300, 300),
+                             .upper = pos + vec2(300, 300)};
+        std::set<uint32_t> found;
+        bodies.visit(area,
+                     [&found](const world::FastBody& body)
+                     { found.insert(body.id.index); });
+        visited += found.size();
+        for (const auto& body : all)
+        {
+            con::AABB reach = body.aabb;
+            reach.fatten(glm::length(body.vel) * kHorizon);
+            if (reach.overlaps(area) || body.path.overlaps(area))
+            {
+                ++reachable;
+                EXPECT_TRUE(found.contains(body.id.index));
+            }
+        }
+    }
+    EXPECT_GT(reachable, 0u);
+    EXPECT_LT(visited, 100u * all.size() / 10u);  // not all of them
+}
+
+TEST(TargetList, SameResultAsFullSearch)
+{
+    const GenericHandle own(1, 0);
+    const GenericHandle other(2, 0);
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<float> coord(-5000.0f, 5000.0f);
+    vector<ai::TargetList::Target> all;
+    for (uint32_t i = 0; i < 1000; ++i)
+    {
+        all.push_back({.pos = {coord(rng), coord(rng)},
+                       .id = ecs::EntityId(i, 0),
+                       .faction = i % 2 ? own : other});
+    }
+    ai::TargetList list;
+    EXPECT_FALSE(list.isCurrent(0));
+    list.rebuild(7, [&all](auto& targets) { targets = all; });
+    EXPECT_TRUE(list.isCurrent(7));
+    EXPECT_FALSE(list.isCurrent(8));
+    const auto factor = [](const ecs::EntityId& id)
+    { return 1.0f + 0.1f * float(id.index % 5); };
+    int found = 0;
+    for (int i = 0; i < 200; ++i)
+    {
+        const vec2 pos(coord(rng), coord(rng));
+        std::optional<ai::SearchArea> area;
+        if (i % 4)
+        {
+            area = {.center = pos + vec2(100, 50), .radius = 50.0f * (i % 7)};
+        }
+        const ai::TargetList::Target* expected = nullptr;
+        float bestDist = std::numeric_limits<float>::max();
+        for (const auto& target : all)
+        {
+            const float dist =
+                factor(target.id) * glm::distance(target.pos, pos);
+            if (target.faction == other && dist < bestDist
+                && (!area
+                    || glm::distance(target.pos, area->center) <= area->radius))
+            {
+                bestDist = dist;
+                expected = &target;
+            }
+        }
+        const auto* result = list.findClosest(pos, own, area, factor);
+        ASSERT_EQ(result != nullptr, expected != nullptr);
+        if (result)
+        {
+            ++found;
+            EXPECT_EQ(result->id.index, expected->id.index);
+        }
+    }
+    EXPECT_GT(found, 60);
+    EXPECT_LT(found, 200);
+}
+
+TEST(CombatStance, DistanceAndMovement)
+{
+    using ecs::AttackTactics;
+    constexpr float kRange = 400.0f;
+    const vector<ai::TurretArc> arcs = {{0.0f, -M_PIf, M_PIf}};
+    for (const auto tactics : {AttackTactics::Strafe,
+                               AttackTactics::KeepRange,
+                               AttackTactics::Broadside})
+    {
+        for (const vec2 targetVel : {vec2(0, 0), vec2(20, 10), vec2(-60, 30)})
+        {
+            SCOPED_TRACE(fmt::format("{} {}", int(tactics), targetVel.x));
+            ai::CombatStance stance;
+            const vec2 maxAcc(25, 25);
+            vec2 pos(0, 0);
+            vec2 vel(0, 0);
+            vec2 target(30, 250);
+            float path = 0.0f;
+            int changes = 0;
+            float lastOrbit = 0.0f;
+            for (int i = 0; i < 60 * 60; ++i)
+            {
+                const auto course = stance.update(tactics,
+                                                  {.toTarget = target - pos,
+                                                   .rot = 0.0f,
+                                                   .size = 30,
+                                                   .range = kRange,
+                                                   .maxAcc = maxAcc,
+                                                   .time = long(i) * 16667 + 1},
+                                                  arcs,
+                                                  7);
+                changes += course.stance.orbitSpd * lastOrbit < 0.0f;
+                lastOrbit = course.stance.orbitSpd;
+                const vec2 want = nav::calcStanceVel({.toTarget = target - pos,
+                                                      .targetVel = targetVel,
+                                                      .dist = course.dist,
+                                                      .maxSpd = 500},
+                                                     course.stance.band,
+                                                     course.stance.orbitSpd,
+                                                     maxAcc);
+                vec2 acc = 25.0f * (want - vel);
+                acc = acc / std::max(1.0f, glm::length(acc) / 25.0f);
+                vel += acc * kDt;
+                pos += vel * kDt;
+                target += targetVel * kDt;
+                path += glm::length(vel) * kDt;
+                if (i > 10 * 60)
+                {
+                    const float dist = glm::distance(pos, target);
+                    ASSERT_LT(dist, 0.95f * kRange) << i;
+                    ASSERT_GT(dist, 0.5f * kRange) << i;
+                }
+            }
+            if (tactics == AttackTactics::KeepRange)
+            {
+                // Less than the target moves
+                EXPECT_LT(path, 60.0f * glm::length(targetVel) + 20.0f);
+            }
+            else
+            {
+                EXPECT_GT(path, 60.0f * 20.0f);
+            }
+            EXPECT_EQ(changes > 3, tactics == AttackTactics::Strafe);
+        }
+    }
+}
+
 TEST(Navigation, HitAndRun)
 {
     constexpr float kSize = 30.0f;
@@ -623,4 +859,54 @@ TEST(Avoidance, FastEnough)
     RecordProperty("us_per_ship", std::to_string(us));
     printf("%.1f us per ship\n", us);
     EXPECT_LT(us, 2000.0);  // debug build
+}
+
+TEST(Formation, Shapes)
+{
+    using def::FormationType;
+    def::Formation form{.leadDist = 30.0f, .spacing = 10.0f};
+    form.type = FormationType::Column;
+    EXPECT_EQ(def::calcFormationOffset(form, 0), vec2(0.0f, -30.0f));
+    EXPECT_EQ(def::calcFormationOffset(form, 2), vec2(0.0f, -50.0f));
+    form.type = FormationType::Line;
+    EXPECT_EQ(def::calcFormationOffset(form, 0), vec2(30.0f, 0.0f));
+    EXPECT_EQ(def::calcFormationOffset(form, 1), vec2(-30.0f, 0.0f));
+    EXPECT_EQ(def::calcFormationOffset(form, 2), vec2(40.0f, 0.0f));
+    form.type = FormationType::Wedge;
+    const vec2 right = def::calcFormationOffset(form, 2);
+    const vec2 left = def::calcFormationOffset(form, 3);
+    EXPECT_NEAR(glm::length(right), 40.0f, 1e-3f);
+    EXPECT_FLOAT_EQ(right.x, -left.x);
+    EXPECT_LT(right.y, 0.0f);
+
+    // The parent looks to -x: its right side is +y, the back is +x
+    form.type = FormationType::Column;
+    const vec2 slot = def::calcFormationSlot(form, 0, {5, 7}, 0.5f * M_PIf);
+    EXPECT_NEAR(slot.x, 35.0f, 1e-3f);
+    EXPECT_NEAR(slot.y, 7.0f, 1e-3f);
+}
+
+TEST(Formation, SlotsDoNotOverlap)
+{
+    constexpr float kParent = 45.0f;
+    constexpr float kSize = 12.0f;
+    constexpr float kMargin = 20.0f;
+    for (const auto type : {def::FormationType::Wedge,
+                            def::FormationType::Column,
+                            def::FormationType::Line})
+    {
+        const auto form =
+            def::Formation::fromSizes(type, kParent, kSize, kMargin);
+        for (uint32_t i = 0; i < 12; ++i)
+        {
+            const vec2 a = def::calcFormationOffset(form, i);
+            EXPECT_GE(glm::length(a), kParent + kSize + kMargin - 1e-3f);
+            for (uint32_t k = 0; k < i; ++k)
+            {
+                EXPECT_GE(glm::distance(a, def::calcFormationOffset(form, k)),
+                          2.0f * kSize + kMargin - 1e-3f)
+                    << i << " " << k;
+            }
+        }
+    }
 }

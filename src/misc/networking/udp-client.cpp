@@ -12,6 +12,7 @@ UdpClient::UdpClient(boost::asio::io_context& io_context,
 {
     socket.open(udp::v4());
     socket.set_option(boost::asio::socket_base::reuse_address(true));
+    setUdpBufferSizes(socket);
     socket.bind(udp::endpoint(udp::v4(), port));
     running.store(true);
     startReceive();
@@ -35,10 +36,12 @@ void UdpClient::sendMessage(const std::vector<uint8_t>& data)
     {
         return;
     }
+    // Has to exist until it is sent
+    auto buffer = std::make_shared<std::vector<uint8_t>>(data);
     socket.async_send_to(
-        boost::asio::buffer(data),
+        boost::asio::buffer(*buffer),
         devServerEndpoint,
-        [this](const boost::system::error_code& ec, std::size_t bytes)
+        [buffer](const boost::system::error_code& ec, std::size_t bytes)
         {
             if (ec)
             {

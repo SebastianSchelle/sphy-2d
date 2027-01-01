@@ -41,13 +41,14 @@ AudioEngine::AudioEngine(cfg::ConfigManager& config,
         CFG_FLOAT(config, 0.06f, "audio", "variation", "pitch");
     volumeVariation =
         CFG_FLOAT(config, 0.2f, "audio", "variation", "volume");
-    mixer.setMasterVolume(CFG_FLOAT(config, 1.0f, "audio", "volume", "master"));
-    mixer.setBusVolume(Bus::Sfx,
-                       CFG_FLOAT(config, 1.0f, "audio", "volume", "sfx"));
-    mixer.setBusVolume(Bus::Ui,
-                       CFG_FLOAT(config, 1.0f, "audio", "volume", "ui"));
-    mixer.setBusVolume(Bus::Ambience,
-                       CFG_FLOAT(config, 1.0f, "audio", "volume", "ambience"));
+    const auto readVolume = [&config](const char* name)
+    { return CFG_FLOAT(config, 1.0f, "audio", "volume", name); };
+    mixer.setMasterVolume(readVolume("general"));
+    mixer.setBusVolume(Bus::Music, readVolume("music"));
+    mixer.setBusVolume(Bus::Sfx, readVolume("sfx"));
+    mixer.setBusVolume(Bus::Voice, readVolume("voice"));
+    mixer.setBusVolume(Bus::Ui, readVolume("ui"));
+    mixer.setBusVolume(Bus::Ambience, readVolume("ambience"));
 }
 
 AudioEngine::~AudioEngine()
@@ -170,6 +171,19 @@ VoiceId
 AudioEngine::playAmbience(gobj::SfxHandle sfx, float volume, bool loop)
 {
     return play(sfx, {.bus = Bus::Ambience, .volume = volume, .loop = loop});
+}
+
+VoiceId AudioEngine::playVoice(gobj::SfxHandle sfx, float volume)
+{
+    return play(sfx, {.bus = Bus::Voice, .volume = volume});
+}
+
+VoiceId AudioEngine::playMusic(const SoundPtr& sound, float fadeInSec)
+{
+    return device ? mixer.play({.sound = sound,
+                                .bus = Bus::Music,
+                                .fadeInSec = fadeInSec})
+                  : 0;
 }
 
 void AudioEngine::stop(VoiceId voice, float fadeSec)

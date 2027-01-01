@@ -170,12 +170,19 @@ void Gamepad::process(const GLFWgamepadstate& state,
     // First the specific event, then the general one
     const auto send = [&](const auto& encode, const InputEvent::EventData& data)
     {
-        if (!userInput.processEvent(encode(environment), data))
-        {
-            userInput.processEvent(encode(InputEvent::Environment::General),
-                                   data);
-        }
+        return userInput.processEvent(encode(environment), data)
+               || userInput.processEvent(
+                   encode(InputEvent::Environment::General), data);
     };
+    uint8_t held = 0;  // modifiers
+    if (isPressed(state, GamepadInput::LeftBumper))
+    {
+        held |= GamepadBinding::LEFT_BUMPER;
+    }
+    if (isPressed(state, GamepadInput::RightBumper))
+    {
+        held |= GamepadBinding::RIGHT_BUMPER;
+    }
 
     for (size_t i = 0; i < buttons.size(); ++i)
     {
@@ -184,13 +191,29 @@ void Gamepad::process(const GLFWgamepadstate& state,
         if (pressed != buttons[i])
         {
             buttons[i] = pressed;
-            send(
-                [&](InputEvent::Environment env)
+            // The action with most of the held modifiers. They may be released
+            // before the button, so the release is sent to all.
+            for (int modifiers = GamepadBinding::ALL; modifiers >= 0;
+                 --modifiers)
+            {
+                if (pressed && (modifiers & ~held) != 0)
                 {
-                    return InputEvent::GamepadButton::encodeIdentifier(
-                        env, button, pressed ? GLFW_PRESS : GLFW_RELEASE);
-                },
-                InputEvent::GamepadButtonData{});
+                    continue;
+                }
+                const bool used = send(
+                    [&](InputEvent::Environment env)
+                    {
+                        return InputEvent::GamepadButton::encodeIdentifier(
+                            env,
+                            {button, uint8_t(modifiers)},
+                            pressed ? GLFW_PRESS : GLFW_RELEASE);
+                    },
+                    InputEvent::GamepadButtonData{});
+                if (pressed && used)
+                {
+                    break;
+                }
+            }
         }
     }
 

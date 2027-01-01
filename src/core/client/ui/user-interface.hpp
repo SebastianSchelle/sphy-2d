@@ -79,6 +79,16 @@ class UserInterface
     bool processKeyDown(Rml::Input::KeyIdentifier key);
     bool processKeyUp(Rml::Input::KeyIdentifier key);
     void processTextInput(Rml::Character codepoint);
+    /**
+     * With the controller, an element of the open menu always has the focus.
+     * It loses it if the mouse is used again.
+     */
+    void setNavigationActive(bool active);
+    /** Moves the focus of the menu, repeated until it is stopped */
+    void startNavigation(Rml::Input::KeyIdentifier direction);
+    void stopNavigation(Rml::Input::KeyIdentifier direction);
+    /** Clicks the focused element of the menu */
+    void confirmNavigation();
     void render();
     void showDocument(UiDocHandle handle);
     void showDocument(const string& documentId);
@@ -160,6 +170,13 @@ class UserInterface
     void addPageEvents(const string& id, PageEventListener& listener);
 
   private:
+    /** The open menu if it can be used with the controller, or nullptr */
+    Rml::ElementDocument* getNavigationMenu();
+    /** False if there is nothing to focus */
+    bool focusMenuElement();
+    void updateNavigation();
+    void updateMenuTitle();
+    void releaseHiddenFocus();
     con::ItemLib<Rml::ElementDocument*>::Handle getHandle(const string& name);
     void onMenuBackPriv();
     void setupChatDataModel();
@@ -192,6 +209,8 @@ class UserInterface
 
     con::ItemLib<Rml::ElementDocument*> rmlDocLib;
     Rml::Context* rmlContext;
+    // Never visible, has the focus if no other document needs it
+    Rml::ElementDocument* emptyDocument = nullptr;
     float uiScale = 1.0f;
     bool rmlDebuggerVisible = false;
     ecs::PtrHandle* ptrHandle;
@@ -206,6 +225,9 @@ class UserInterface
     bool tabListMap = false;
 
     DocumentStack<string> menuStack;
+    bool navigationActive = false;
+    std::optional<Rml::Input::KeyIdentifier> navigationKey;  // held
+    long nextNavigation = 0;  // repeated from this time on [us]
     vector<InteractEntry> interactEntries;
 
     cfg::ConfigManager& config;

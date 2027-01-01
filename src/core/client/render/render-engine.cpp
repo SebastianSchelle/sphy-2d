@@ -332,9 +332,8 @@ bool RenderEngine::initPost()
         LG_E("Could not load muzzle, selection or crosshair shader");
         shutdown();
     }
-    shaderHandleDustBack = getShaderHandle("dustback");
-    shaderHandleDustFront = getShaderHandle("dustfront");
-    if (!shaderHandleDustBack.isValid() || !shaderHandleDustFront.isValid())
+    if (!getShaderHandle("dustback").isValid()
+        || !getShaderHandle("dustfront").isValid())
     {
         LG_E("Could not load space dust shaders");
         shutdown();
@@ -903,7 +902,7 @@ void RenderEngine::startFrame()
     bool showStats = false;
     bgfx::setDebug(showStats ? BGFX_DEBUG_STATS | BGFX_DEBUG_TEXT : 0);
     bgfx::setViewClear(
-        kWorldView, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x303030ff, 1.0f, 0);
+        kWorldView, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x05060aff, 1.0f, 0);
 
     bgfx::setViewRect(kWorldView, 0, 0, bgfx::BackbufferRatio::Equal);
     bgfx::setViewRect(kUiView, 0, 0, bgfx::BackbufferRatio::Equal);
@@ -929,21 +928,53 @@ void RenderEngine::endFrame()
 
 void RenderEngine::drawSpaceDust(bool front)
 {
+    drawDustLayers(front, cameraGlobal, metersPerPixel, spaceDustStrength);
+}
+
+void RenderEngine::drawLoadingBackground()
+{
+    // Independent of the camera, which is not valid without a world
+    constexpr float kCloudPixels = 1100.0f;
+    constexpr float kStrength = 1.8f;      // nothing else is visible
+    constexpr double kDriftPixels = 12.0;  // [1/s]
+    const float scale = spaceDustSize / (kCloudPixels * displayScale);
+    const double drift = kDriftPixels * displayScale * scale * frameTime;
+    const glm::dvec2 camera(drift, 0.4 * drift);
+
+    drawFullScreenTriangles(kWorldView, getShaderHandle("distantstars"));
+    for (const bool front : {false, true})
+    {
+        drawDustLayers(front, camera, scale, kStrength * spaceDustStrength);
+    }
+}
+
+void RenderEngine::drawDustLayers(bool front,
+                                  const glm::dvec2& camera,
+                                  float metersPerPx,
+                                  float strength)
+{
+    // By name, it is also used while the mods are still loading
+    const auto shader = getShaderHandle(front ? "dustfront" : "dustback");
+    if (!shader.isValid())
+    {
+        return;
+    }
     const size_t first = front ? SpaceDust::kNumBack : 0;
     const size_t num = front ? SpaceDust::kNumFront : SpaceDust::kNumBack;
     const vec2 halfView =
-        screenToWorldRel({1.0f, 1.0f}) - screenToWorldRel({0.0f, 0.0f});
+        (metersPerPx / metersPerPixel)
+        * (screenToWorldRel({1.0f, 1.0f}) - screenToWorldRel({0.0f, 0.0f}));
 
     std::array<SpaceDust::Uniform, 3> layers{};
     bool visible = false;
     for (size_t i = 0; i < num; ++i)
     {
         layers[i] = SpaceDust::calcLayer(first + i,
-                                         cameraGlobal,
+                                         camera,
                                          halfView,
-                                         metersPerPixel,
+                                         metersPerPx,
                                          frameTime,
-                                         spaceDustStrength,
+                                         strength,
                                          spaceDustSize);
         visible |= layers[i].view.z > 0.0f;
     }
@@ -952,14 +983,12 @@ void RenderEngine::drawSpaceDust(bool front)
         return;
     }
     changeRenderState(RenderState::DrawFullScreenTriangles);
-    bgfx::setUniform(
-        u_dust, layers.data(), 3 * SpaceDust::kVec4PerLayer);
+    bgfx::setUniform(u_dust, layers.data(), 3 * SpaceDust::kVec4PerLayer);
     bgfx::setVertexBuffer(0, vbhFullScreenTriangles);
     bgfx::setIndexBuffer(ibhFullScreenTriangles);
     bgfx::setState(BGFX_STATE_WRITE_RGB
                    | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
                                            BGFX_STATE_BLEND_INV_SRC_ALPHA));
-    const auto shader = front ? shaderHandleDustFront : shaderHandleDustBack;
     bgfx::submit(kWorldView, compiledShaderLib.getItem(shader)->getHandle());
 }
 
@@ -1748,31 +1777,8 @@ void RenderEngine::zoom(float amount, const vec2& curserPx, bool instant)
     zoomPxPos = curserPx;
     zoomWorldPos = screenToWorldPixel(curserPx);
 
-    for (int i = 0; i < abs(amount); i++)
-    {
-        if (amount > 0)
-        {
-            worldZoomDes *= zoomStep;
-        }
-        else
-        {
-            worldZoomDes /= zoomStep;
-        }
-    }
-    if (amount > 0)
-    {
-        if (worldZoomDes > maxZoom)
-        {
-            worldZoomDes = maxZoom;
-        }
-    }
-    else
-    {
-        if (worldZoomDes < minZoom)
-        {
-            worldZoomDes = minZoom;
-        }
-    }
+    worldZoomDes =
+        std::clamp(worldZoomDes * std::pow(zoomStep, amount), minZoom, maxZoom);
     if (instant)
     {
         worldZoom = worldZoomDes;

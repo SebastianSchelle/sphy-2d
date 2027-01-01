@@ -160,6 +160,9 @@ const uint16_t GAME_EVENTS = 0x0021;  // see game-event.hpp
 const uint16_t SEL_CMD_FOLLOW = 0x0022;
 const uint16_t SEL_CMD_ATTACK = 0x0023;
 const uint16_t CONTROL_RELEASED = 0x0024;  // see def::ThirdPersonControl
+// see task-path.hpp
+const uint16_t SUB_TASK_PATHS = 0x0025;
+const uint16_t UPD_TASK_PATHS = 0x0026;
 
 
 const uint16_t SEND_DATA_PROJ = 0x1000;

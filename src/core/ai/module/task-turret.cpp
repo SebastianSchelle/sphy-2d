@@ -118,8 +118,50 @@ TaskFunResult Turret::funNone(TaskFunArgs* args)
     return TaskFunResult::Done;
 }
 
+bool Turret::isOrder() const
+{
+    const auto* mine = std::get_if<ConfigMine>(&config.configData);
+    return config.mode == Mode::Attack
+           || (config.mode == Mode::Mine && mine && mine->endFrame > 0);
+}
+
+static void switchOff(ecs::Turret& turret)
+{
+    turret.setAimMode(ecs::Turret::AimMode::None);
+    turret.fireMode = ecs::Turret::FireMode::None;
+    turret.isFiring = false;
+}
+
+bool Turret::checkOrder(TaskFunArgs* args, uint32_t endFrame)
+{
+    auto* reg = args->sector->getRegistry()->getRegistry();
+    const auto* module = reg->try_get<ecs::Module>(args->entity);
+    const auto* parent =
+        module ? args->ptrHandle->registryMapping->getEntity(module->parent)
+               : nullptr;
+    // The player may have taken over the ship
+    const auto* parentAi = parent && parent->sectorId == args->sector->getId()
+                               ? reg->try_get<ecs::Ai>(parent->entity)
+                               : nullptr;
+    if (parentAi && parentAi->active && args->ptrHandle->frameCnt <= endFrame)
+    {
+        return true;
+    }
+    if (auto* turret = reg->try_get<ecs::Turret>(args->entity))
+    {
+        switchOff(*turret);
+    }
+    return false;
+}
+
 TaskFunResult Turret::funMine(TaskFunArgs* args)
 {
+    if (isOrder()
+        && !checkOrder(args, std::get<ConfigMine>(config.configData).endFrame))
+    {
+        SCHED_NEXT(1);
+        return TaskFunResult::Done;
+    }
     BestTarget bestTarget;
     ScoreFunction scoreFunction = [args](ScoreArgs& scoreArgs) -> float
     {
@@ -191,18 +233,9 @@ TaskFunResult Turret::funAttack(TaskFunArgs* args)
         gobj::ModuleHandle(module->moduleHandle));
     const auto* data =
         item ? std::get_if<gobj::mdata::Turret>(&item->data) : nullptr;
-
-    // The player may have taken over the ship
-    const auto* parent = mapping->getEntity(module->parent);
-    const auto* parentAi = parent && parent->sectorId == args->sector->getId()
-                               ? reg->try_get<ecs::Ai>(parent->entity)
-                               : nullptr;
-    if (!data || !parentAi || !parentAi->active
-        || args->ptrHandle->frameCnt > order.endFrame)
+    if (!data || !checkOrder(args, order.endFrame))
     {
-        turret->setAimMode(ecs::Turret::AimMode::None);
-        turret->fireMode = ecs::Turret::FireMode::None;
-        turret->isFiring = false;
+        switchOff(*turret);
         return TaskFunResult::Done;
     }
 
@@ -212,9 +245,7 @@ TaskFunResult Turret::funAttack(TaskFunArgs* args)
         isLocal ? reg->try_get<ecs::Transform>(target->entity) : nullptr;
     if (!targetTr)
     {
-        turret->setAimMode(ecs::Turret::AimMode::None);
-        turret->fireMode = ecs::Turret::FireMode::None;
-        turret->isFiring = false;
+        switchOff(*turret);
         return TaskFunResult::Continue;
     }
     // Already aims before the target is in range

@@ -42,6 +42,7 @@
 #include <sys-phy.hpp>
 #include <sys-safety.hpp>
 #include <sys-turret.hpp>
+#include <task-nodes.hpp>
 #include <thread>
 #include <version.hpp>
 #include <work-distributor.hpp>
@@ -89,12 +90,20 @@ Engine::Engine(const sphy::CmdLinOptionsServer& options,
         1000 * CFG_UINT(config, 200.0f, "engine", "net", "dump-int", "general");
     intDebug =
         1000 * CFG_UINT(config, 100.0f, "engine", "net", "dump-int", "debug");
+    intTaskPaths =
+        1000
+        * CFG_UINT(config, 500.0f, "engine", "net", "dump-int", "task-paths");
     ptrHandle->miningRate =
         CFG_FLOAT(config, 0.01f, "engine", "mining", "mining-rate");
     ptrHandle->itemLifetime =
         CFG_FLOAT(config, 600.0f, "engine", "items", "item-lifetime");
+    ptrHandle->itemReservation =
+        (long)(CFG_FLOAT(config, 120.0f, "engine", "items", "reservation")
+               * 1000000.0f);
     ptrHandle->wreckLifetime =
         CFG_FLOAT(config, 180.0f, "engine", "wrecks", "lifetime");
+    ptrHandle->wreckHealth =
+        CFG_FLOAT(config, 0.5f, "engine", "wrecks", "health");
     ptrHandle->volumeMultiplier =
         CFG_FLOAT(config, 1.0f, "engine", "modules", "volume-multiplier");
     ptrHandle->taskTimeout =
@@ -961,6 +970,22 @@ void Engine::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
             cmddes.object(clientInfo->clientViewRect);
             break;
         }
+        case prot::cmd::SUB_TASK_PATHS:
+        {
+            uint16_t num = 0;
+            cmddes.value2b(num);
+            if (!clientInfo || num > taskpath::kMaxShips)
+            {
+                break;
+            }
+            clientInfo->taskPathShips.resize(num);
+            for (auto& ship : clientInfo->taskPathShips)
+            {
+                cmddes.object(ship);
+            }
+            clientInfo->lastClientUpdTaskPaths = 0;
+            break;
+        }
         case prot::cmd::DBG_SUBSCRIBE:
         {
             uint16_t overlays;
@@ -1230,6 +1255,16 @@ void Engine::clientUpd(long frametime)
                 // Menu and such
             }
 
+            if (vr.viewMode == gfx::GameViewMode::Map
+                && !clientInfo->taskPathShips.empty())
+            {
+                DO_PERIODIC_U_EXTNOW(
+                    clientInfo->lastClientUpdTaskPaths,
+                    intTaskPaths,
+                    frametime,
+                    [&]() { clientUpdTaskPaths(clientInfo, frametime); });
+            }
+
             if (isRealtime || vr.viewMode == gfx::GameViewMode::Map)
             {
                 DO_PERIODIC_U_EXTNOW(
@@ -1386,11 +1421,14 @@ void Engine::clientUpdRealtimeAddObjectdata(prot::MsgComposer& mc,
     const Rtf::Flags flags = (transform ? Rtf::HasTransform : Rtf::None)
                              | (thrust ? Rtf::HasThrust : Rtf::None)
                              | (turret ? Rtf::HasTurret : Rtf::None);
-    const size_t entDataLen =
-        sizeof(ecs::EntityId) + sizeof(Rtf::Flags)
-        + (transform == nullptr ? sizeof(ecs::Transform) : 0)
-        + (thrust == nullptr ? sizeof(ecs::PhyThrust) : 0)
-        + (turret == nullptr ? sizeof(ecs::Turret) : 0);
+    if (flags == Rtf::None)
+    {
+        return;
+    }
+    const size_t entDataLen = sizeof(ecs::EntityId) + sizeof(Rtf::Flags)
+                              + (transform ? sizeof(ecs::Transform) : 0)
+                              + (thrust ? sizeof(vec2) : 0)
+                              + (turret ? sizeof(float) : 0);
     if (mc.ser->adapter().currentWritePos()
         >= prot::kMaxSerializedChunkBytes - entDataLen)
     {
@@ -1549,7 +1587,8 @@ void Engine::clientUpdRealtime(def::ClientInfo* clientInfo, long frametime)
                                             sector,
                                             frametime,
                                             slot->entity,
-                                            entId);
+                                            entId,
+                                            true);
                                     }
                                 }
                             }
@@ -1715,6 +1754,80 @@ void Engine::clientUpdGeneral(def::ClientInfo* clientInfo, long frametime)
     mc.execute(sendQueue);
 }
 
+void Engine::clientUpdTaskPaths(def::ClientInfo* clientInfo, long frametime)
+{
+    const auto findPos =
+        [this](const ecs::EntityId& id) -> std::optional<def::SectorCoords>
+    {
+        const auto slot = registryMapping.getEntity(id);
+        auto* sector = slot ? world.getSector(slot->sectorId) : nullptr;
+        const auto* tr =
+            sector
+                ? sector->getRegistry()->getRegistry()->try_get<ecs::Transform>(
+                      slot->entity)
+                : nullptr;
+        if (!tr)
+        {
+            return std::nullopt;
+        }
+        return def::SectorCoords{.pos = sector->getCoords(),
+                                 .sectorPos = tr->pos};
+    };
+
+    prot::MsgComposer mc(net::SendType::UDP,
+                         clientInfo->connectData.udpEndpoint);
+    for (const auto& ship : clientInfo->taskPathShips)
+    {
+        const auto pos = findPos(ship);
+        if (!pos)
+        {
+            continue;
+        }
+        taskpath::Path path{.ship = ship, .pos = *pos};
+        const auto slot = registryMapping.getEntity(ship);
+        auto* sector = world.getSector(slot->sectorId);
+        const auto* ai = sector->getRegistry()->getRegistry()->try_get<ecs::Ai>(
+            slot->entity);
+        const auto* stack = ai && ai->active
+                                ? sector->getTaskSystem().getTaskStack(
+                                      ai::TaskStackHandle(ai->stackHandle))
+                                : nullptr;
+        if (stack)
+        {
+            path.nodes = ai::collectTaskNodes(*stack, pos->pos);
+            std::erase_if(path.nodes,
+                          [&findPos](taskpath::Node& node)
+                          {
+                              if (node.target == ecs::EntityId::Invalid())
+                              {
+                                  return false;
+                              }
+                              const auto target = findPos(node.target);
+                              node.pos = target.value_or(node.pos);
+                              return !target;  // does not exist anymore
+                          });
+        }
+        // Also without nodes, this removes the old ones from the map
+        if (mc.hasData()
+            && mc.ser->adapter().currentWritePos() + taskpath::kMaxPathSize
+                   > prot::kMaxSerializedChunkBytes)
+        {
+            mc.execute(sendQueue);
+            mc.resetData();
+        }
+        if (!mc.hasData())
+        {
+            mc.startCommand(prot::cmd::UPD_TASK_PATHS, 0);
+            mc.ser->value8b(frametime);
+        }
+        taskpath::writePath(*mc.ser, path);
+    }
+    if (mc.hasData())
+    {
+        mc.execute(sendQueue);
+    }
+}
+
 void Engine::clientUpdMap(def::ClientInfo* clientInfo, long frametime)
 {
     const auto& tl = clientInfo->clientViewRect.tl;
@@ -1810,6 +1923,7 @@ void Engine::handleTcpDisconnect(net::TcpConnection* conn,
         ci->clearWorkSequencer();
         ci->clearActiveSectors();
         ci->dbgOverlays = dbgdraw::NoOverlays;
+        ci->taskPathShips.clear();
         ci->connectData.connection = nullptr;
     }
     LG_I("TCP client disconnected (handle value={})", hv);
@@ -2185,8 +2299,13 @@ void Engine::addShipTask(ecs::EntityId entityId,
     ai->active = true;
     for (const auto& handle : connectedClientHandles)
     {
-        if (auto* client = clientLib.getItem(handle);
-            client && client->activeEntity == entityId)
+        auto* client = clientLib.getItem(handle);
+        if (!client)
+        {
+            continue;
+        }
+        client->lastClientUpdTaskPaths = 0;  // shows the new task at once
+        if (client->activeEntity == entityId)
         {
             client->thirdPersonControl.release(++client->controlReleaseId);
             // The client would send its last control again

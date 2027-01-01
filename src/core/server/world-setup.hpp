@@ -1,6 +1,8 @@
 #ifndef WORLD_SETUP_HPP
 #define WORLD_SETUP_HPP
 
+#include <comp-combat.hpp>
+#include <comp-subordinate.hpp>
 #include <optional>
 #include <rand-gen.hpp>
 #include <std-inc.hpp>
@@ -55,6 +57,8 @@ struct ShipSetup
         Patrol,  // loops through the waypoints
         Goto,    // flies to the waypoints once, one task each
         Hunt,    // attacks the ships of all other factions in the sector
+        SectorMine,     // mines the asteroids of the sector
+        SectorCollect,  // collects the items of the sector
     };
 
     string recipe;  // random if empty
@@ -86,6 +90,17 @@ struct ShipSetup
     float hull = 1.0f;    // at the start, 0..1 of the maximum
     float shield = 1.0f;  // 0..1
     vector<std::pair<string, uint32_t>> cargo;  // item, quantity
+    ecs::AttackTactics tactics = ecs::AttackTactics::HitAndRun;
+
+    // Each of the ships gets its own subordinates, placed in the formation
+    vector<ShipSetup> subordinates;
+    def::FormationType formation = def::FormationType::Wedge;
+    float formationMargin = 25.0f;  // between two ships [m]
+    // Of the escorts to the ship [m]
+    float formationMaxDist = ecs::Subordinates::DEFAULT_MAX_DIST;
+    // Only if the ship is a subordinate itself, instead of task
+    ecs::Occupation occupation = ecs::Occupation::Escort;
+    ecs::EscortBehaviour behaviour = ecs::EscortBehaviour::Defend;
 };
 
 struct AsteroidSetup
@@ -113,7 +128,8 @@ struct ItemSetup
  *     - recipe: Mining Bee
  *       player: true
  *       faction: Chads
- *       task: idle | sector-patrol | universe-patrol | patrol | goto | hunt
+ *       task: idle | sector-patrol | universe-patrol | patrol | goto | hunt |
+ *             sector-mine | sector-collect
  *       waypoints: [[0, 0], {sector: [1, 0], pos: [0, 0], arrive: flyby}]
  *         arrive: halt (default) | flyby | align (with rot: degrees)
  *         margin: maximum distance to the waypoint, default 10
@@ -121,6 +137,19 @@ struct ItemSetup
  *       hull: 0.5    # of the maximum, 0..1
  *       shield: 0
  *       cargo: {Iron Ore: 100}
+ *       tactics: hit-and-run (default) | strafe | keep-range | broadside
+ *       subordinates:
+ *         formation: wedge (default) | column | line
+ *         margin: 25   # free space between two ships
+ *         max-dist: 2000  # escorts farther away return to the formation
+ *         ships:       # in the order of the slots, for each ship of count
+ *           - recipe: Escort Bee
+ *             count: 4
+ *             occupation: escort (default) | idle | sector-mine |
+ *                         sector-collect | sector-patrol | hunt
+ *             behaviour: hold | defend (default) | intercept  # for escorts
+ *         They have no placement, player and task, but everything else. The
+ *         faction is the one of the superior.
  *   asteroids:
  *     - {type: Small Asteroid 1, rot-vel: 10}
  *   items:

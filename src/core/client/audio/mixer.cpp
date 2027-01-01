@@ -169,7 +169,7 @@ void Mixer::startVoice(CmdPlay&& cmd)
         voices.push_back(std::move(voice));
         return;
     }
-    // Replace the quietest sfx. Ui and ambience are never interrupted.
+    // Replace the quietest sfx. The other groups are never interrupted.
     auto loudness = [this](const Voice& v)
     {
         const StereoGain g = calcGain(v);

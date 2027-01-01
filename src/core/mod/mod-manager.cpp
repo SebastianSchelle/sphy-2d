@@ -293,6 +293,7 @@ bool ModManager::loadMod(PtrHandles& ptrHandles, const ModInfo& modInfo)
             return false;
         }
 #ifdef CLIENT
+        findMusic(modInfo);
         if (!loadFonts(ptrHandles, modInfo))
         {
             return false;
@@ -783,6 +784,33 @@ bool ModManager::loadTextures(PtrHandles& ptrHandles, const ModInfo& modInfo)
     return true;
 }
 
+static bool isSoundFile(const std::filesystem::directory_entry& entry)
+{
+    const std::string ext = entry.path().extension().string();
+    return entry.is_regular_file()
+           && (ext == ".wav" || ext == ".ogg" || ext == ".flac"
+               || ext == ".mp3");
+}
+
+#ifdef CLIENT
+void ModManager::findMusic(const ModInfo& modInfo)
+{
+    const std::string musicDir = modInfo.modDir + "/assets/music";
+    if (!std::filesystem::exists(musicDir))
+    {
+        return;
+    }
+    for (const auto& entry :
+         std::filesystem::recursive_directory_iterator(musicDir))
+    {
+        if (isSoundFile(entry))
+        {
+            musicFiles.push_back(entry.path().string());
+        }
+    }
+}
+#endif
+
 bool ModManager::loadSfx(const ModInfo& modInfo)
 {
     const std::string sfxDir = modInfo.modDir + "/assets/sfx";
@@ -797,10 +825,7 @@ bool ModManager::loadSfx(const ModInfo& modInfo)
     for (const auto& entry :
          std::filesystem::recursive_directory_iterator(sfxDir))
     {
-        const std::string ext = entry.path().extension().string();
-        if (!entry.is_regular_file()
-            || (ext != ".wav" && ext != ".ogg" && ext != ".flac"
-                && ext != ".mp3"))
+        if (!isSoundFile(entry))
         {
             continue;
         }

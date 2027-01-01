@@ -173,6 +173,13 @@ struct FactionId
 EXT_SER(FactionId, SER_FACTION_ID)
 EXT_DES(FactionId, SER_FACTION_ID)
 
+/** Invalid if the entity has no faction */
+inline GenericHandle getFaction(const entt::registry& reg, entt::entity entity)
+{
+    const auto* id = reg.try_get<FactionId>(entity);
+    return id ? id->faction : GenericHandle::Invalid();
+}
+
 }  // namespace ecs
 
 EXT_FMT(ecs::EntityId, "{}:{}", o.index, o.generation);

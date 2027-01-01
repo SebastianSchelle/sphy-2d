@@ -2,6 +2,7 @@
 #include <crosshair.hpp>
 #include <gamepad.hpp>
 #include <gtest/gtest.h>
+#include <right-stick.hpp>
 #include <task.hpp>
 
 using Env = ui::InputEvent::Environment;
@@ -65,10 +66,10 @@ TEST_F(GamepadTest, ConfiguredButtonReplacesTheDefault)
     int presses = 0;
     int releases = 0;
     input.setButtonConfig(
-        [](const std::string& id, std::optional<ui::GamepadInput>)
+        [](const std::string& id, std::optional<ui::GamepadBinding>)
         {
             EXPECT_EQ(id, "fire");
-            return ui::parseGamepadInput("right-trigger");
+            return ui::GamepadBinding::parse("right-trigger");
         });
     addFire(input, presses, releases);
     state.buttons[GLFW_GAMEPAD_BUTTON_A] = GLFW_PRESS;
@@ -77,6 +78,54 @@ TEST_F(GamepadTest, ConfiguredButtonReplacesTheDefault)
     state.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] = 0.3f;
     process();
     EXPECT_EQ(presses, 1);
+}
+
+TEST_F(GamepadTest, BumperIsModifierForOtherButtons)
+{
+    int plain = 0;
+    int combined = 0;
+    int released = 0;
+    input.addAction({Env::ThirdPerson},
+                    {.id = "plain",
+                     .bindings = {ui::GamepadInput::A},
+                     .onPress = [&]() { ++plain; }});
+    input.addAction({Env::ThirdPerson},
+                    {.id = "combined",
+                     .bindings = {ui::GamepadBinding(
+                         ui::GamepadInput::A, ui::GamepadBinding::LEFT_BUMPER)},
+                     .onPress = [&]() { ++combined; },
+                     .onRelease = [&]() { ++released; }});
+    state.buttons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER] = GLFW_PRESS;
+    state.buttons[GLFW_GAMEPAD_BUTTON_A] = GLFW_PRESS;
+    process();
+    EXPECT_EQ(combined, 1);
+    EXPECT_EQ(plain, 0);
+    // The bumper is released first
+    state.buttons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER] = GLFW_RELEASE;
+    process();
+    EXPECT_EQ(released, 0);
+    state.buttons[GLFW_GAMEPAD_BUTTON_A] = GLFW_RELEASE;
+    process();
+    EXPECT_EQ(released, 1);
+    // Without an own action for the modifier, the button works as usual
+    state.buttons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] = GLFW_PRESS;
+    state.buttons[GLFW_GAMEPAD_BUTTON_A] = GLFW_PRESS;
+    process();
+    EXPECT_EQ(plain, 1);
+    EXPECT_EQ(combined, 1);
+}
+
+TEST(Gamepad, ParsesBindingWithModifier)
+{
+    using ui::GamepadBinding;
+    using ui::GamepadInput;
+    EXPECT_EQ(GamepadBinding::parse("a"), GamepadBinding(GamepadInput::A));
+    EXPECT_EQ(GamepadBinding::parse("left-bumper"),
+              GamepadBinding(GamepadInput::LeftBumper));
+    EXPECT_EQ(GamepadBinding::parse("left-bumper+right-bumper+y"),
+              GamepadBinding(GamepadInput::Y, GamepadBinding::ALL));
+    EXPECT_FALSE(GamepadBinding::parse("x+y"));
+    EXPECT_FALSE(GamepadBinding::parse("left-bumper+"));
 }
 
 TEST_F(GamepadTest, LeavingTheViewReleasesPressedActions)
@@ -112,6 +161,25 @@ TEST(Gamepad, StickIsPreciseAndKeepsTheOtherAxisStill)
     EXPECT_EQ(forward.x, 0.0f);
     EXPECT_NEAR(forward.y, 1.0f, 0.01f);
     EXPECT_LT(ui::Gamepad::filterStick({-0.8f, 0.0f}, cfg).x, 0.0f);
+}
+
+TEST(RightStick, ZoomsOnlyWhileTheButtonIsHeld)
+{
+    ui::RightStick stick;
+    stick.setY(0.5f);
+    EXPECT_EQ(stick.getAim(), vec2(0.0f, 0.5f));
+    EXPECT_EQ(stick.getZoom(), 0.0f);
+    stick.setZoomMode(true);
+    EXPECT_EQ(stick.getAim(), vec2(0.0f, 0.0f));
+    EXPECT_EQ(stick.getZoom(), 0.5f);
+    // The crosshair stays still until the stick is centered
+    stick.setZoomMode(false);
+    stick.setY(0.4f);
+    EXPECT_EQ(stick.getAim(), vec2(0.0f, 0.0f));
+    EXPECT_EQ(stick.getZoom(), 0.0f);
+    stick.setY(0.0f);
+    stick.setX(1.0f);
+    EXPECT_EQ(stick.getAim(), vec2(1.0f, 0.0f));
 }
 
 TEST_F(GamepadTest, IsUsedOutsideOfTheDeadband)

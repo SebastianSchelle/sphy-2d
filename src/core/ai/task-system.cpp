@@ -23,6 +23,15 @@ void TaskStack::setDefaultTask(const taskdata::TaskData& defaultTask)
     std::construct_at(&this->defaultTask, std::move(tmp));
 }
 
+void TaskStack::replaceDefaultTask(const taskdata::TaskData& defaultTask)
+{
+    std::erase_if(tasks,
+                  [this](const taskdata::TaskData& task)
+                  { return task.index() == this->defaultTask.index(); });
+    setDefaultTask(defaultTask);
+    watchdog.reset();
+}
+
 void TaskStack::addTaskFirst(const taskdata::TaskData& task)
 {
     tasks.push_back(task);

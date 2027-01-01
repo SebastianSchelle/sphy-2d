@@ -92,7 +92,10 @@ struct PtrHandle
     float minFaceTargetDist;
     float miningRate;
     float itemLifetime;
+    // Mined items belong to the faction of the ship [us], 0: never
+    long itemReservation = 0;
     float wreckLifetime = 0.0f;  // [s]
+    float wreckHealth = 0.0f;    // part of the hull points of the ship
     float volumeMultiplier;
     long taskTimeout = 0;  // tasks without progress are removed [us], 0: never
     long simTime = 0;  // server time of the current tick [us]

@@ -14,7 +14,9 @@
 #include <event-dispatcher.hpp>
 #include <lib-collider.hpp>
 #include <mod-manager.hpp>
+#include <subordinates.hpp>
 #include <sys-specsys.hpp>
+#include <target-tracker.hpp>
 #include <world.hpp>
 #include <wreck.hpp>
 
@@ -67,16 +69,27 @@ stripEntity(PtrHandle* ptrHandle, const EntityId& entityId, F&& strip)
 
 static inline void makeWreck(PtrHandle* ptrHandle, const EntityId& entityId)
 {
+    ai::subordinates::onDestroyed(ptrHandle, entityId);
     std::vector<ModuleRef> modules;
     stripEntity(
         ptrHandle,
         entityId,
         [&](world::Sector* sector, auto& reg, entt::entity entity)
         {
+            float health = 0.0f;
             if (const auto* hull = reg.template try_get<Hull>(entity))
             {
                 modules = hull->modules;
+                const auto* hullData =
+                    ptrHandle->modManager->getHullLib().getItem(
+                        gobj::HullHandle(hull->hullHandle));
+                health = hullData
+                             ? hullData->hullpoints * ptrHandle->wreckHealth
+                             : 0.0f;
             }
+            // At least one hit, else it could not be destroyed
+            reg.template emplace_or_replace<Wreck>(
+                entity, Wreck{.hp = std::max(health, 1.0f)});
             LG_D("Ship {} destroyed", entityId);
             wreck::stripShip(reg, entity);
             const float duration = ptrHandle->wreckLifetime;
@@ -97,6 +110,34 @@ static inline void makeWreck(PtrHandle* ptrHandle, const EntityId& entityId)
     }
 }
 
+/** Nothing remains of a destroyed wreck, it explodes and is removed */
+static inline void damageWreck(PtrHandle* ptrHandle,
+                               world::Sector* sector,
+                               entt::entity entity,
+                               const EntityId& entityId,
+                               float damage)
+{
+    auto* reg = sector->getRegistry()->getRegistry();
+    auto* wreck = reg->try_get<Wreck>(entity);
+    if (!wreck || !applyDamage(*wreck, damage))
+    {
+        return;
+    }
+    LG_D("Wreck {} destroyed", entityId);
+    // It is still visible during the explosions. The clients are a bit behind.
+    constexpr float kClientDelay = 0.2f;  // [s]
+    const float duration = wreck::calcBreakUpTime(ai::TargetTracker::readSize(
+                               sector, entity, ptrHandle))
+                           + kClientDelay;
+    reg->emplace_or_replace<Lifetime>(
+        entity, Lifetime{.lifetime = duration, .duration = duration});
+    ptrHandle->events->push(
+        {.event = {.time = ptrHandle->simTime,
+                   .sectorId = sector->getId(),
+                   .data = event::ShipWrecked{.entity = entityId,
+                                              .duration = duration}}});
+}
+
 static inline void damageShip(PtrHandle* ptrHandle,
                               world::Sector* sector,
                               const entt::entity ship,
@@ -106,8 +147,13 @@ static inline void damageShip(PtrHandle* ptrHandle,
     auto* hull = reg->try_get<Hull>(ship);
     const auto* entityId = reg->try_get<EntityId>(ship);
     // Several projectiles can hit in the same tick
-    if (!hull || !entityId || damage <= 0.0f || hull->hp <= 0.0f)
+    if (!hull || !entityId || damage <= 0.0f)
     {
+        return;
+    }
+    if (hull->hp <= 0.0f)
+    {
+        damageWreck(ptrHandle, sector, ship, *entityId, damage);
         return;
     }
     if (!applyDamage(*hull, damage))
@@ -129,7 +175,8 @@ static inline void projColliderAction(PtrHandle* ptrHandle,
                                       CollisionLayer collLayer,
                                       const entt::entity other,
                                       const gobj::Projectile& projData,
-                                      const vec2& collPos)
+                                      const vec2& collPos,
+                                      const GenericHandle& faction)
 {
     auto reg = sector->getRegistry()->getRegistry();
     switch (collLayer)
@@ -145,7 +192,8 @@ static inline void projColliderAction(PtrHandle* ptrHandle,
                              ? projData.dmg
                              : projData.dmg * 0.001f)
                         * ptrHandle->miningRate;
-            damageAndMine(*asteroid, ptrHandle, sector, dmg, other, collPos);
+            damageAndMine(
+                *asteroid, ptrHandle, sector, dmg, other, collPos, faction);
         }
         break;
         case CollisionLayer::Ship:
@@ -166,7 +214,8 @@ static inline void beamColliderAction(PtrHandle* ptrHandle,
                                       const gobj::Beam& beamData,
                                       const vec2& collPos,
                                       uint32_t beamIdx,
-                                      float dt)
+                                      float dt,
+                                      const GenericHandle& faction)
 {
     // Ships are damaged in steps, each one is sent to the clients
     constexpr uint32_t kShipDamageFrames = 6;
@@ -184,8 +233,13 @@ static inline void beamColliderAction(PtrHandle* ptrHandle,
                              ? beamData.dps
                              : beamData.dps * 0.001f)
                         * ptrHandle->miningRate;
-            damageAndMine(
-                *asteroid, ptrHandle, sector, dps * dt, other, collPos);
+            damageAndMine(*asteroid,
+                          ptrHandle,
+                          sector,
+                          dps * dt,
+                          other,
+                          collPos,
+                          faction);
         }
         break;
         case CollisionLayer::Ship:
@@ -363,7 +417,8 @@ void sysProjPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                                                    coll.colliderType,
                                                    other,
                                                    *projData,
-                                                   projectile.transform.pos);
+                                                   projectile.transform.pos,
+                                                   projectile.faction);
                             }
                             ret = con::FreeVecForeachRet::DESTROY;
                         }
@@ -512,7 +567,8 @@ void sysBeamPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                                        *beamData,
                                        hit.hitPoint,
                                        handle.toGenericHandle().idx,
-                                       dt);
+                                       dt,
+                                       beam.faction);
                 }
             }
             else

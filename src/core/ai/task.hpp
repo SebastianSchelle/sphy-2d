@@ -46,6 +46,17 @@ struct TaskFunArgs
 typedef TaskFunResult (*TaskFunction)(TaskFunArgs* args);
 
 /**
+ * 1..1.5, for the distance to a possible target. Different for each pair, so
+ * not all ships of a group choose the same one.
+ */
+inline float calcSpreadFactor(const ecs::EntityId& self, uint32_t targetIdx)
+{
+    const uint32_t hash =
+        (targetIdx * 2654435761u) ^ (self.index * 2246822519u);
+    return 1.0f + 0.5f * float(hash >> 24) / 255.0f;
+}
+
+/**
  * Simple measure how far a task is, only has to increase while it makes
  * progress. Tasks with a function
  *     TaskProgress getProgress(TaskFunArgs* args) const;

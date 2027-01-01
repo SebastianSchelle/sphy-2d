@@ -90,6 +90,21 @@ static bool isFollowing(const entt::registry& reg,
                   <= kMaxApproachSpd * glm::length(diff);
 }
 
+/**
+ * A ship only keeps the distance to its leader on its own if it is close to its
+ * slot. On the way to it, the leader can be between them.
+ */
+static bool isInSlot(const entt::registry& reg, entt::entity follower)
+{
+    constexpr float kMaxDist = 20.0f;  // [m]
+    const auto& follow = reg.get<MoveCtrl>(follower).follow;
+    const auto* tr = reg.try_get<Transform>(follower);
+    return !follow->slot
+           || (tr
+               && glm::distance(tr->pos, follow->getGoal().sectorPos)
+                      < kMaxDist);
+}
+
 /** True if other runs the avoidance too and is the one which has to evade */
 static bool
 givesWay(const entt::registry& reg, entt::entity other, const avoid::Ship& ship)
@@ -118,18 +133,27 @@ static void findObstacles(const SafetyArgs& args,
     const float speed =
         glm::length(ship.vel) + std::max(ship.maxAcc.x, ship.maxAcc.y);
     found.clear();
-    const auto add =
-        [&](entt::entity entity, const con::AABB& aabb, const vec2& vel)
+    // The distance first, it is much cheaper than the relation of the ships
+    const auto add = [&](entt::entity entity,
+                         const con::AABB& aabb,
+                         const vec2& vel,
+                         auto&& isObstacle)
     {
         const vec2 gap =
             glm::max(glm::max(aabb.lower - self.upper, self.lower - aabb.upper),
                      vec2(0.0f));
         const float time =
             glm::length(gap) / std::max(speed + glm::length(vel), 1e-3f);
-        if (time < avoidParams.horizon)
+        if (time < avoidParams.horizon && isObstacle())
         {
             found.push_back({time, entity, {.aabb = aabb, .vel = vel}});
         }
+    };
+
+    const auto canHit = [&](entt::entity entity)
+    {
+        return canCollide(*args.reg, args.entity, entity, args.ptrHandle)
+               && !isFollowing(*args.reg, entity, args.entity);
     };
 
     const auto entityId = args.reg->get<EntityId>(args.entity);
@@ -141,10 +165,7 @@ static void findObstacles(const SafetyArgs& args,
         [&](const world::BpUserData& data)
         {
             if (data.type != world::BpUserType::Ecs
-                || data.data.ent == args.entity
-                || !canCollide(
-                    *args.reg, args.entity, data.data.ent, args.ptrHandle)
-                || isFollowing(*args.reg, data.data.ent, args.entity))
+                || data.data.ent == args.entity)
             {
                 return;
             }
@@ -154,26 +175,31 @@ static void findObstacles(const SafetyArgs& args,
             // Faster ones are added below
             if (bp && glm::dot(vel, vel) <= cone * cone)
             {
-                add(data.data.ent, bp->fatAABB, vel);
+                add(data.data.ent,
+                    bp->fatAABB,
+                    vel,
+                    [&]() { return canHit(data.data.ent); });
             }
         });
-    for (const auto& fast : args.sector->fastBodies)
-    {
-        if (fast.id == entityId)
+    con::AABB reachable = self;
+    reachable.fatten(speed * avoidParams.horizon);
+    args.sector->fastBodies.visit(
+        reachable,
+        [&](const world::FastBody& fast)
         {
-            continue;
-        }
-        const auto* id = args.reg->valid(fast.entity)
-                             ? args.reg->try_get<EntityId>(fast.entity)
-                             : nullptr;
-        const bool exists = id && *id == fast.id;
-        if (!exists
-            || (canCollide(*args.reg, args.entity, fast.entity, args.ptrHandle)
-                && !isFollowing(*args.reg, fast.entity, args.entity)))
-        {
-            add(exists ? fast.entity : entt::null, fast.aabb, fast.vel);
-        }
-    }
+            if (fast.id == entityId)
+            {
+                return;
+            }
+            const auto* id = args.reg->valid(fast.entity)
+                                 ? args.reg->try_get<EntityId>(fast.entity)
+                                 : nullptr;
+            const bool exists = id && *id == fast.id;
+            add(exists ? fast.entity : entt::null,
+                fast.aabb,
+                fast.vel,
+                [&]() { return !exists || canHit(fast.entity); });
+        });
 
     const size_t num = std::min(found.size(), maxObstacles);
     std::partial_sort(found.begin(),
@@ -187,8 +213,8 @@ static void findObstacles(const SafetyArgs& args,
         auto& obst = obstacles.emplace_back(found[i].obst);
         if (found[i].entity != entt::null)
         {
-            obst.followed =
-                isFollowing(*args.reg, args.entity, found[i].entity);
+            obst.followed = isFollowing(*args.reg, args.entity, found[i].entity)
+                            && isInSlot(*args.reg, args.entity);
             obst.givesWay =
                 !obst.followed && givesWay(*args.reg, found[i].entity, ship);
         }
@@ -260,7 +286,7 @@ static void avoidCollisions(const SafetyArgs& args)
     static thread_local std::vector<avoid::Obstacle> obstacles;
     findObstacles(args, ship, obstacles);
     const vec2 targetVel = moveCtrl.moveMode == MoveCtrl::MoveMode::Follow
-                               ? moveCtrl.follow->vel
+                               ? moveCtrl.follow->goalVel
                                : vec2(0.0f);
     moveCtrl.blockedRadius = calcBlockedRadius(ship, targetVel, obstacles);
     ship.targetRadius = moveCtrl.blockedRadius;

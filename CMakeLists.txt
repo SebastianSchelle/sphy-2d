@@ -225,6 +225,10 @@ target_include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/networking
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ecs/systems
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ai/combat
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ecs-comp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/world
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/containers
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/magic_enum/include
     ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/bitsery/include
     ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/glm
     ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/entt/src
@@ -276,6 +280,7 @@ target_include_directories(
     test-world-setup
     PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core/server
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ecs-comp
     ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/magic_enum/include
     ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/bitsery/include
     ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/glm

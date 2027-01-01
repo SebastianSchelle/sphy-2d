@@ -114,13 +114,15 @@ static uint32_t predict(world::Sector* sector,
     }
     // The sweep only covers others up to cone speed, test faster ones directly
     const con::AABB path = aabb.sweep(vel, sweepParams.timeHorizon);
-    for (const auto& fast : sector->fastBodies)
-    {
-        if (fast.path.overlaps(path) && fast.id != entityId)
+    sector->fastBodies.visit(
+        path,
+        [&](const world::FastBody& fast)
         {
-            check(fast.id, fast.entity, fast.aabb, fast.vel);
-        }
-    }
+            if (fast.path.overlaps(path) && fast.id != entityId)
+            {
+                check(fast.id, fast.entity, fast.aabb, fast.vel);
+            }
+        });
 
     // Found more than once if it is in multiple boxes
     const auto begin = predictions.begin() + ptrdiff_t(start);

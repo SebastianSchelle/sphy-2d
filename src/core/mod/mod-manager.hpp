@@ -246,6 +246,13 @@ class ModManager
     {
         return animationLib;
     }
+#ifdef CLIENT
+    /** Files in assets/music of all mods */
+    const std::vector<std::string>& getMusicFiles() const
+    {
+        return musicFiles;
+    }
+#endif
     con::ItemLib<gobj::Sfx>& getSfxLib()
     {
         return sfxLib;
@@ -260,6 +267,10 @@ class ModManager
     bool loadTextures(PtrHandles& ptrHandles, const ModInfo& modInfo);
     bool loadAnimations(PtrHandles& ptrHandles, const ModInfo& modInfo);
     bool loadSfx(const ModInfo& modInfo);
+#ifdef CLIENT
+    /** Only collects the files, see audio::MusicPlayer */
+    void findMusic(const ModInfo& modInfo);
+#endif
 #ifdef CLIENT
     bool loadShaders(PtrHandles& ptrHandles,
                      const ModInfo& modInfo,
@@ -323,6 +334,9 @@ class ModManager
     con::ItemLib<gobj::ShipRecipe> shipRecipeLib;
     con::ItemLib<gfx::AnimationData> animationLib;
     con::ItemLib<gobj::Sfx> sfxLib;
+#ifdef CLIENT
+    std::vector<std::string> musicFiles;
+#endif
 };
 
 }  // namespace mod

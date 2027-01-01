@@ -40,6 +40,28 @@ typedef std::function<
 typedef std::function<void(TcpConnection* connection)> TcpDisconnectCallback;
 typedef std::function<void()> ConnectionClosedCallback;
 
+/**
+ * An update of a large battle has hundreds of packets at once, which do not fit
+ * in the default buffers. The system may limit the sizes.
+ */
+inline void setUdpBufferSizes(udp::socket& socket)
+{
+    constexpr int kBufferSize = 4 * 1024 * 1024;  // [bytes]
+    boost::system::error_code ec;
+    (void)socket.set_option(asio::socket_base::receive_buffer_size(kBufferSize),
+                            ec);
+    if (ec)
+    {
+        LG_W("UDP receive buffer not changed: {}", ec.message());
+    }
+    (void)socket.set_option(asio::socket_base::send_buffer_size(kBufferSize),
+                            ec);
+    if (ec)
+    {
+        LG_W("UDP send buffer not changed: {}", ec.message());
+    }
+}
+
 enum class SendType
 {
     UDP,

@@ -6,8 +6,10 @@
 #include <impact-fx.hpp>
 #include <muzzle-fire.hpp>
 #include <obj-pool-client.hpp>
+#include <pool-objects.hpp>
 #include <space-dust.hpp>
 #include <star-parallax.hpp>
+#include <task-path.hpp>
 #include <thruster-fire.hpp>
 #include <wreck.hpp>
 
@@ -73,6 +75,34 @@ TEST(InterpolData, ReorderedInFullHistory)
         ASSERT_TRUE(data.interpolate(t, res, {})) << t;
         EXPECT_NEAR(res.pos.x, (float)t, 0.01f);
     }
+}
+
+struct LateMixer : opool::vec2Mixer
+{
+    static constexpr long MAX_EXTRAPOLATION = 250;
+    LateMixer
+    mix(const LateMixer& other, float alpha, const ExtraParam& extra) const
+    {
+        return {opool::vec2Mixer::mix(other, alpha, extra)};
+    }
+};
+
+TEST(InterpolData, ContinuesWhenSamplesAreLate)
+{
+    InterpolData<LateMixer> data;
+    LateMixer res;
+    data.addSample({at(100.0f)}, 100);
+    EXPECT_FALSE(data.interpolate(110, res, {}));  // movement is unknown
+    data.addSample({at(130.0f)}, 130);
+    for (long t = 100; t <= 380; t += 10)
+    {
+        ASSERT_TRUE(data.interpolate(t, res, {})) << t;
+        EXPECT_NEAR(res.pos.x, (float)t, 0.01f);
+    }
+    EXPECT_FALSE(data.interpolate(381, res, {}));
+    data.addSample({at(400.0f)}, 400);
+    ASSERT_TRUE(data.interpolate(265, res, {}));
+    EXPECT_NEAR(res.pos.x, 265.0f, 0.01f);
 }
 
 TEST(InterpolData, ClockChange)
@@ -223,6 +253,83 @@ TEST(GameEvent, SerializeMultiple)
               ecs::EntityId(3, 4));
     EXPECT_EQ(std::get<event::ShipWrecked>(ev.data).duration, 5.0f);
     EXPECT_EQ(des.adapter().currentReadPos(), size);
+}
+
+TEST(TaskPath, Serialisation)
+{
+    using taskpath::Kind;
+    taskpath::Path path{.ship = {3, 4},
+                        .pos = {.pos = {1, 2}, .sectorPos = vec2(5.0f, 6.0f)}};
+    path.nodes.push_back(
+        {.kind = Kind::Goto,
+         .pos = {.pos = {7, 8}, .sectorPos = vec2(9.0f, 10.0f)}});
+    path.nodes.push_back({.kind = Kind::Attack, .target = {11, 12}});
+    taskpath::Path full = path;
+    full.nodes.resize(taskpath::kMaxNodes + 5,
+                      {.kind = Kind::Follow, .target = {1, 1}});
+
+    std::vector<uint8_t> buf;
+    bitsery::Serializer<OutputAdapter> ser{OutputAdapter(buf)};
+    taskpath::writePath(ser, path);
+    const size_t firstSize = ser.adapter().writtenBytesCount();
+    taskpath::writePath(ser, full);
+    const size_t size = ser.adapter().writtenBytesCount();
+    EXPECT_LE(size - firstSize, taskpath::kMaxPathSize);
+
+    bitsery::Deserializer<InputAdapter> des{InputAdapter{buf.begin(), size}};
+    taskpath::Path read;
+    ASSERT_TRUE(taskpath::readPath(des, read));
+    EXPECT_EQ(read.ship, ecs::EntityId(3, 4));
+    EXPECT_EQ(read.pos, path.pos);
+    ASSERT_EQ(read.nodes.size(), 2u);
+    EXPECT_EQ(read.nodes[0].kind, Kind::Goto);
+    EXPECT_EQ(read.nodes[0].target, ecs::EntityId::Invalid());
+    EXPECT_EQ(read.nodes[0].pos, path.nodes[0].pos);
+    EXPECT_EQ(read.nodes[1].kind, Kind::Attack);
+    EXPECT_EQ(read.nodes[1].target, ecs::EntityId(11, 12));
+    ASSERT_TRUE(taskpath::readPath(des, read));
+    EXPECT_EQ(read.nodes.size(), taskpath::kMaxNodes);
+    EXPECT_EQ(des.adapter().currentReadPos(), size);
+
+    // Cut off data must not be accepted
+    bitsery::Deserializer<InputAdapter> cut{
+        InputAdapter{buf.begin(), firstSize - 4}};
+    EXPECT_FALSE(taskpath::readPath(cut, read));
+}
+
+TEST(ItemClaim, ReservedForFaction)
+{
+    const GenericHandle miner(1, 1);
+    const GenericHandle other(2, 1);
+    const ecs::EntityId ship(3, 1);
+    opool::ItemClaim claim;
+    EXPECT_TRUE(claim.canCollect(ship, other, 1000));
+    claim.reserve(GenericHandle::Invalid(), 1000, 500);  // no faction
+    EXPECT_TRUE(claim.canCollect(ship, other, 1000));
+    claim.reserve(miner, 1000, 0);  // switched off
+    EXPECT_TRUE(claim.canCollect(ship, other, 1000));
+
+    claim.reserve(miner, 1000, 500);
+    EXPECT_TRUE(claim.canCollect(ship, miner, 1499));
+    EXPECT_FALSE(claim.canCollect(ship, other, 1499));
+    EXPECT_FALSE(claim.canCollect(ship, GenericHandle::Invalid(), 1499));
+    EXPECT_TRUE(claim.canCollect(ship, other, 1500));
+}
+
+TEST(ItemClaim, OnlyForGrabbingShip)
+{
+    const GenericHandle faction(1, 1);
+    const ecs::EntityId ship(3, 1);
+    const ecs::EntityId friendly(4, 1);
+    opool::ItemClaim claim;
+    claim.reserve(faction, 0, 10 * TIM_1S);
+    claim.grab(ship, 0);
+    EXPECT_TRUE(claim.canCollect(ship, faction, 1));
+    EXPECT_FALSE(claim.canCollect(friendly, faction, 1));
+    // The beam has lost it
+    const long later = opool::ItemClaim::kGrabTime;
+    EXPECT_FALSE(claim.isGrabbed(later));
+    EXPECT_TRUE(claim.canCollect(friendly, faction, later));
 }
 
 TEST(StarParallax, ContinuousAtSectorBorders)
@@ -673,6 +780,15 @@ TEST(Wreck, KeepsOnlyHullAndLook)
     EXPECT_TRUE((reg.all_of<ecs::Hull, ecs::Collider, ecs::PhysicsBody>(ship)));
     EXPECT_FALSE(
         (reg.any_of<ecs::PhyThrust, ecs::Storage, ecs::tag::Selectable>(ship)));
+}
+
+TEST(Wreck, CanBeDestroyedOnce)
+{
+    ecs::Wreck wreck{.hp = 10.0f};
+    EXPECT_FALSE(ecs::applyDamage(wreck, 6.0f));
+    EXPECT_TRUE(ecs::applyDamage(wreck, 6.0f));
+    EXPECT_EQ(wreck.hp, 0.0f);
+    EXPECT_FALSE(ecs::applyDamage(wreck, 6.0f));
 }
 
 TEST(Wreck, BarrelKeepsDirection)

@@ -1,6 +1,7 @@
 #ifndef COMP_PHY_HPP
 #define COMP_PHY_HPP
 
+#include "comp-combat.hpp"
 #include "comp-ident.hpp"
 #include <aabb-tree.hpp>
 #include <algorithm>
@@ -678,11 +679,27 @@ struct MoveCtrl
     {
         EntityId target;
         float dist;  // between the centers [m]
+        // Instead of dist: position relative to the target, in its space
+        std::optional<vec2> slot;
+        std::optional<Stance> stance;  // not together with slot
+        bool inStance = false;         // close enough, else flies there
         // Set by sysMoveCtrl. Extrapolated if the target is in another sector
         bool known = false;  // pos and vel are valid
         def::SectorCoords pos;
         vec2 vel = vec2(0.0f, 0.0f);
+        float rot = 0.0f;
+        vec2 goalVel = vec2(0.0f, 0.0f);  // of the place to fly to
         uint32_t nextRequestFrame = 0;
+
+        /** Where to fly to, without dist. Can be outside of the sector. */
+        def::SectorCoords getGoal() const
+        {
+            return slot ? def::SectorCoords{.pos = pos.pos,
+                                            .sectorPos =
+                                                pos.sectorPos
+                                                + smath::rotateVec2(*slot, rot)}
+                        : pos;
+        }
     };
 
     static const uint16_t VERSION = 1;
@@ -714,7 +731,10 @@ struct MoveCtrl
     std::optional<Follow> follow;
 
     /** Can be called again for the same target, e.g. by each run of a task */
-    void startFollow(EntityId target, float dist)
+    void startFollow(EntityId target,
+                     float dist,
+                     const std::optional<vec2>& slot = std::nullopt,
+                     const std::optional<Stance>& stance = std::nullopt)
     {
         if (moveMode != MoveMode::Follow || !follow || follow->target != target)
         {
@@ -724,6 +744,8 @@ struct MoveCtrl
             nodePassed = false;
         }
         follow->dist = dist;
+        follow->slot = slot;
+        follow->stance = stance;
         moveMode = MoveMode::Follow;
         turnMode = TurnMode::Forward;
         faceDirData = MCForwardData{10.0f};

@@ -174,7 +174,7 @@ void Model::modelLoop(float dt)
                 LG_I("Exchanging world info with server done");
                 afterLoadWorldClb();
                 notifyReady();
-                renderer->zoom(0.5f, {0.0, 0.0}, true);
+                renderer->zoom(1.0f, {0.0, 0.0}, true);
                 if (afterConnectState == AfterConnectState::Game)
                 {
                     userInterface->setupViewModeUi(
@@ -896,6 +896,7 @@ void Model::modelLoopGame(float dt)
                          250000,
                          frametime,
                          [this]() { syncShownEntities(); });
+    subscribeTaskPaths();
 }
 
 void Model::parseCommandData(const net::CmdQueueData& cmdData)
@@ -1302,6 +1303,9 @@ void Model::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
         case prot::cmd::DBG_DRAW:
             debugOverlay.receive(cmddes, dataEndPos);
             break;
+        case prot::cmd::UPD_TASK_PATHS:
+            taskPaths.receive(cmddes, dataEndPos);
+            break;
         case prot::cmd::GAME_EVENTS:
             handleGameEvents(cmddes, dataEndPos);
             break;
@@ -1334,6 +1338,7 @@ void Model::drawMap(gfx::RenderEngine& renderer)
     std::vector<RealtimeDrawBounds> bounds;
     createDrawBounds(bounds, renderer.getWorldZoom() >= realtimeZoomThr);
 
+    drawTaskPaths(renderer);
     if (renderer.getWorldZoom() < realtimeZoomThr)
     {
         drawMapIcons(renderer, bounds);
@@ -1492,6 +1497,58 @@ bool Model::hoverCrosshairTarget()
     const auto& target = crosshair.getTarget();
     setHoveredEntity(target ? target->id : ecs::EntityId::Invalid());
     return true;
+}
+
+void Model::subscribeTaskPaths()
+{
+    std::vector<ecs::EntityId> ships(
+        selectedEntities.begin(),
+        selectedEntities.begin()
+            + std::min(selectedEntities.size(), taskpath::kMaxShips));
+    if (ships == taskPathShips)
+    {
+        return;
+    }
+    taskPathShips = std::move(ships);
+    taskPaths.keepOnly(taskPathShips);
+    prot::MsgComposer mcomp(net::SendType::TCP, nullptr);
+    mcomp.startCommand(prot::cmd::SUB_TASK_PATHS, 0);
+    mcomp.ser->value2b((uint16_t)taskPathShips.size());
+    for (const auto& ship : taskPathShips)
+    {
+        mcomp.ser->object(ship);
+    }
+    mcomp.execute(sendQueue);
+}
+
+void Model::drawTaskPaths(gfx::RenderEngine& renderer)
+{
+    // The server only sends the positions of entities in the visible area
+    constexpr long maxAge = 2 * TIM_1S;
+    taskPaths.draw(
+        renderer,
+        world,
+        taskPathShips,
+        [this](const ecs::EntityId& id,
+               long time) -> std::optional<def::SectorCoords>
+        {
+            auto& reg = clientRegistry.getRegistry();
+            const auto entity = clientRegistry.getEntity(id, false);
+            const auto* hist = reg.valid(entity)
+                                   ? reg.try_get<TransformHist>(entity)
+                                   : nullptr;
+            ClientTransform tr;
+            // As drawMapIcons
+            if (!hist || time - hist->newestTime() > maxAge
+                || (!hist->interpolate(rendertime, tr, {.world = &world})
+                    && !hist->interpolate(
+                        rendertime, tr, {.world = &world}, true)))
+            {
+                return std::nullopt;
+            }
+            return def::SectorCoords{.pos = world.idToSectorCoords(tr.sectorId),
+                                     .sectorPos = tr.tr.pos};
+        });
 }
 
 void Model::drawSelection(gfx::RenderEngine& renderer)
@@ -1715,6 +1772,8 @@ void Model::reset()
     clientRegistry.clearSession();
     clearSelectedEntities();
     debugOverlay.clear();
+    taskPaths.clear();
+    taskPathShips.clear();
     activeSectors.clear();
     loadWorldSequence.reset();
     net::CmdQueueData sendData;
@@ -3364,7 +3423,7 @@ void Model::startShipExplosion(ecs::EntityId entityId, long time)
 
     // Larger ships need longer to break apart. The last one is the largest.
     const int num = std::clamp(int(3.0f + 0.22f * radius), 4, 16);
-    const float duration = std::clamp(0.5f + 0.05f * radius, 0.8f, 4.0f);
+    const float duration = ecs::wreck::calcBreakUpTime(radius);
     for (int i = 0; i < num; ++i)
     {
         const float delay =

@@ -3,6 +3,8 @@
 #include <gtest/gtest.h>
 #include <lib-sfx.hpp>
 #include <mixer.hpp>
+#include <playlist.hpp>
+#include <set>
 
 using namespace audio;
 
@@ -344,4 +346,45 @@ TEST(SfxRef, FromYaml)
     EXPECT_EQ(get("sfx-c").volume, 0.0f);
     EXPECT_FALSE(get("sfx-d").sfx.isValid());
     EXPECT_FALSE(get("sfx-none").sfx.isValid());
+}
+
+TEST(Mixer, MusicAndVoiceHaveOwnVolumes)
+{
+    Mixer mixer({});
+    mixer.setMasterVolume(0.5f);
+    mixer.setBusVolume(Bus::Music, 0.5f);
+    mixer.setBusVolume(Bus::Voice, 0.0f);
+    mixer.play({.sound = constSound(1000, 0.4f), .bus = Bus::Music});
+    mixer.play({.sound = constSound(1000, 0.4f), .bus = Bus::Voice});
+    EXPECT_NEAR(render(mixer, 100)[0], 0.1f, 1e-6f);
+}
+
+TEST(Playlist, AllTracksBeforeRepetition)
+{
+    std::minstd_rand rng(1);
+    Playlist list;
+    EXPECT_EQ(list.next(rng), "");
+    list.setTracks({"a", "b", "c", "d"});
+    std::string last;
+    std::set<std::vector<std::string>> orders;
+    for (int round = 0; round < 50; ++round)
+    {
+        std::vector<std::string> order;
+        for (int i = 0; i < 4; ++i)
+        {
+            order.push_back(list.next(rng));
+            EXPECT_NE(order.back(), last);
+            last = order.back();
+        }
+        EXPECT_EQ(std::set<std::string>(order.begin(), order.end()).size(), 4u);
+        orders.insert(order);
+    }
+    EXPECT_GT(orders.size(), 5u);
+
+    list.setTracks({"a", "b"});
+    list.remove("b");
+    EXPECT_EQ(list.next(rng), "a");
+    EXPECT_EQ(list.next(rng), "a");  // no other one
+    list.remove("a");
+    EXPECT_TRUE(list.empty());
 }

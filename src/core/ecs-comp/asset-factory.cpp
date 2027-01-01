@@ -2,15 +2,17 @@
 #include "sector.hpp"
 #include <asset-factory.hpp>
 #include <comp-ai.hpp>
+#include <comp-combat.hpp>
 #include <comp-gfx.hpp>
 #include <comp-ident.hpp>
 #include <comp-lifetime.hpp>
 #include <comp-phy.hpp>
 #include <comp-storage.hpp>
 #include <comp-struct.hpp>
+#include <comp-subordinate.hpp>
 #include <comp-tag.hpp>
 #include <comp-turret.hpp>
-#include <comp-ident.hpp>
+#include <wreck.hpp>
 #ifdef SERVER
 #include <task-system.hpp>
 #endif
@@ -110,6 +112,10 @@ void ComponentFactory::registerAllComponents()
     registerComponent<ecs::Flags>();
     registerComponent<ecs::CollAvoid>();
     registerComponent<ecs::FactionId>();
+    registerComponent<ecs::Subordinates>();
+    registerComponent<ecs::Superior>();
+    registerComponent<ecs::Wreck>();
+    registerComponent<ecs::Combat>();
 }
 
 AssetFactory::AssetFactory() {}

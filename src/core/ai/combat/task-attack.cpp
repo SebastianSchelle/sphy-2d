@@ -1,11 +1,9 @@
 #include "task-attack.hpp"
-#include <comp-ai.hpp>
 #include <comp-phy.hpp>
 #include <comp-struct.hpp>
-#include <mod-manager.hpp>
 #include <sector.hpp>
 #include <task-basic.hpp>
-#include <task-system.hpp>
+#include <turret-orders.hpp>
 #include <world.hpp>
 
 namespace ai
@@ -44,71 +42,64 @@ TaskFunResult Attack::function(TaskFunArgs* args)
     {
         return finish(TaskFunResult::Done);
     }
-    const float range = commandTurrets(args, *hull);
+    const float range =
+        orderTurretsAttack(args, *hull, config.target, 3 * DEFAULT_INTERVAL);
     if (range <= 0.0f)
     {
         LG_D("Entity {} can not attack, it has no turrets", args->entityId);
         return finish(TaskFunResult::Failed);
     }
-    switch (config.tactics)
+    const auto* combat = reg->try_get<ecs::Combat>(args->entity);
+    const auto tactics = combat ? combat->tactics : ecs::Combat{}.tactics;
+    if (tactics == ecs::AttackTactics::HitAndRun)
     {
-        case AttackTactics::HitAndRun:
-            flyHitAndRun(args, *target, range);
-            return TaskFunResult::Continue;
-        case AttackTactics::StrafeAndShoot:
-        case AttackTactics::Broadside:
-            break;
+        flyHitAndRun(args, *target, range);
     }
-    LG_W("Attack tactics {} is not implemented", int(config.tactics));
-    return finish(TaskFunResult::Failed);
+    else
+    {
+        flyStance(args, *target, tactics);
+    }
+    return TaskFunResult::Continue;
 }
 
-float Attack::commandTurrets(TaskFunArgs* args, const ecs::Hull& hull) const
+vec2 Attack::calcToTarget(TaskFunArgs* args, const TargetInfo& target)
 {
-    // Renewed by each run, so the turrets stop if this task is removed
-    constexpr uint32_t kOrderFrames = 3 * DEFAULT_INTERVAL;
+    return (target.pos.pos.toVec2() - args->sector->getCoords().toVec2())
+               * args->ptrHandle->world->getWorldShape().sectorSize
+           + target.pos.sectorPos
+           - args->sector->getRegistry()
+                 ->getRegistry()
+                 ->get<ecs::Transform>(args->entity)
+                 .pos;
+}
+
+void Attack::flyStance(TaskFunArgs* args,
+                       const TargetInfo& target,
+                       ecs::AttackTactics tactics)
+{
     auto* reg = args->sector->getRegistry()->getRegistry();
-    const Turret::ConfigAttack order{.target = config.target,
-                                     .endFrame = args->ptrHandle->frameCnt
-                                                 + kOrderFrames};
-    float range = 0.0f;
-    for (const auto& module : hull.modules)
+    const auto& hull = reg->get<ecs::Hull>(args->entity);
+    const auto* thrust = reg->try_get<ecs::PhyThrust>(args->entity);
+    const auto range = getTurretRange(args, hull);
+    if (!thrust || !range)
     {
-        const auto* slot =
-            args->ptrHandle->registryMapping->getEntity(module.entityId);
-        if (module.slotType != gobj::ModuleType::Turret || !slot
-            || slot->sectorId != args->sector->getId())
-        {
-            continue;
-        }
-        const auto* comp = reg->try_get<ecs::Module>(slot->entity);
-        const auto* item =
-            comp ? args->ptrHandle->modManager->getModuleLib().getItem(
-                       gobj::ModuleHandle(comp->moduleHandle))
-                 : nullptr;
-        const auto* data =
-            item ? std::get_if<gobj::mdata::Turret>(&item->data) : nullptr;
-        auto* ai = reg->try_get<ecs::Ai>(slot->entity);
-        auto* stack = ai ? args->sector->getTaskSystem().getTaskStack(
-                               TaskStackHandle(ai->stackHandle))
-                         : nullptr;
-        if (!data || !stack)
-        {
-            continue;
-        }
-        range = std::max(range, data->range);
-        auto* task = stack->getCurrentTask();
-        auto* current = task ? std::get_if<Turret>(task) : nullptr;
-        if (current && current->config.mode == Turret::Mode::Attack)
-        {
-            current->config.configData = order;
-            continue;
-        }
-        stack->addTaskFirst(Turret{
-            .config = {.mode = Turret::Mode::Attack, .configData = order}});
-        ai->nextRunFrame = args->ptrHandle->frameCnt;
+        return;
     }
-    return range;
+    const auto course = state.stance.update(
+        tactics,
+        {.toTarget = calcToTarget(args, target),
+         .rot = reg->get<ecs::Transform>(args->entity).rot,
+         .size = target.size
+                 + TargetTracker::readSize(
+                     args->sector, args->entity, args->ptrHandle),
+         .range = range->min,
+         .maxAcc = vec2(thrust->thrustManeuverMax, thrust->thrustMainMax)
+                   / reg->get<ecs::PhysicsBody>(args->entity).mass,
+         .time = args->ptrHandle->simTime},
+        getTurretArcs(args, hull),
+        args->entityId.index);
+    reg->get<ecs::MoveCtrl>(args->entity)
+        .startFollow(config.target, course.dist, std::nullopt, course.stance);
 }
 
 void Attack::flyHitAndRun(TaskFunArgs* args,
@@ -127,9 +118,7 @@ void Attack::flyHitAndRun(TaskFunArgs* args,
         state.hitAndRun.setNodeReached();
     }
     const auto course = state.hitAndRun.update(
-        {.toTarget = (target.pos.pos.toVec2() - sectorPos.toVec2())
-                         * world->getWorldShape().sectorSize
-                     + target.pos.sectorPos - pos,
+        {.toTarget = calcToTarget(args, target),
          .targetVel = target.vel,
          .vel = reg->get<ecs::PhysicsBody>(args->entity).vel,
          .size = target.size

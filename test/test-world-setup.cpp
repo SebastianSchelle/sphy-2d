@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <laser-charge.hpp>
 #include <world-setup.hpp>
 
 using sphys::Placement;
@@ -118,6 +119,121 @@ TEST(WorldSetup, Hunt)
         parse("{spawn: {ships: [{task: hunt, faction: Chads}]}}");
     EXPECT_EQ(setup.ships[0].task, ShipSetup::Task::Hunt);
     EXPECT_EQ(setup.ships[0].faction, "Chads");
+}
+
+TEST(WorldSetup, SectorTasks)
+{
+    const auto setup = parse(
+        "{spawn: {ships: [{task: sector-mine},"
+        "{task: sector-collect}]}}");
+    EXPECT_EQ(setup.ships[0].task, ShipSetup::Task::SectorMine);
+    EXPECT_EQ(setup.ships[1].task, ShipSetup::Task::SectorCollect);
+}
+
+TEST(WorldSetup, Subordinates)
+{
+    const auto setup = parse(R"(
+spawn:
+  ships:
+    - recipe: War Caterpillar
+      subordinates:
+        formation: column
+        margin: 40
+        max-dist: 1200
+        ships:
+          - {recipe: Escort Bee, count: 4, behaviour: intercept, tactics: strafe}
+          - {recipe: Mining Bee, occupation: sector-mine}
+          - recipe: War Bumblebee
+            subordinates: {ships: [{recipe: Escort Bee, count: 2}]}
+)");
+    const auto& ship = setup.ships[0];
+    EXPECT_EQ(ship.formation, def::FormationType::Column);
+    EXPECT_EQ(ship.formationMargin, 40.0f);
+    EXPECT_EQ(ship.formationMaxDist, 1200.0f);
+    ASSERT_EQ(ship.subordinates.size(), 3);
+    EXPECT_EQ(ship.subordinates[0].place.count, 4);
+    EXPECT_EQ(ship.subordinates[0].occupation, ecs::Occupation::Escort);
+    EXPECT_EQ(ship.subordinates[0].behaviour, ecs::EscortBehaviour::Intercept);
+    EXPECT_EQ(ship.subordinates[0].tactics, ecs::AttackTactics::Strafe);
+    EXPECT_EQ(ship.tactics, ecs::AttackTactics::HitAndRun);
+    EXPECT_EQ(ship.subordinates[1].occupation, ecs::Occupation::SectorMine);
+    EXPECT_EQ(ship.subordinates[2].subordinates.size(), 1);
+    EXPECT_EQ(ship.subordinates[2].formationMaxDist, 2000.0f);
+
+    for (const char* yaml : {
+             "{ships: []}",
+             "{formation: circle, ships: [{recipe: Bee}]}",
+             "{margin: -1, ships: [{recipe: Bee}]}",
+             "{max-dist: 0, ships: [{recipe: Bee}]}",
+             "{ships: [{count: 2}]}",
+             "{ships: [{recipe: Bee, pos: [1, 2]}]}",
+             "{ships: [{recipe: Bee, task: idle}]}",
+             "{ships: [{recipe: Bee, player: true}]}",
+             "{ships: [{recipe: Bee, occupation: dance}]}",
+             "{ships: [{recipe: Bee, behaviour: dance}]}",
+             "{ships: [{recipe: Bee, tactics: dance}]}",
+             "{ships: [{recipe: Bee, occupation: idle, behaviour: hold}]}",
+         })
+    {
+        const string setup =
+            string("{spawn: {ships: [{subordinates: ") + yaml + "}]}}";
+        EXPECT_THROW(parse(setup.c_str()), std::runtime_error) << yaml;
+    }
+}
+
+TEST(LaserCharge, RegeneratesAsSoonAsReleased)
+{
+    constexpr float dt = 0.01f;
+    ecs::LaserCharge laser;
+    // Returns the time it fires
+    const auto run = [&laser](bool trigger, float duration)
+    {
+        float sum = 0.0f;
+        for (int i = 0; i < int(duration / dt + 0.5f); ++i)
+        {
+            sum += laser.update(trigger, 2.0f, 4.0f, dt) ? dt : 0.0f;
+        }
+        return sum;
+    };
+    // Short shots directly after each other
+    EXPECT_NEAR(run(true, 0.5f), 0.5f, 0.03f);
+    run(false, 0.02f);
+    EXPECT_NEAR(run(true, 0.5f), 0.5f, 0.03f);
+    // Half of the charge was used, this takes 2 s
+    run(false, 2.1f);
+    EXPECT_NEAR(run(true, 3.0f), 2.0f, 0.03f);
+    // Empty, continues with the full charge if the trigger is held
+    EXPECT_NEAR(run(true, 2.9f), 0.0f, 0.03f);
+    EXPECT_NEAR(run(true, 2.5f), 2.0f, 0.15f);
+    // or with a part of it if it is pressed again
+    run(false, 1.0f);
+    EXPECT_NEAR(run(true, 1.0f), 0.5f, 0.3f);
+}
+
+TEST(LaserCharge, FiresForeverWithoutOffTime)
+{
+    ecs::LaserCharge laser;
+    for (int i = 0; i < 100; ++i)
+    {
+        EXPECT_TRUE(laser.update(true, 1.0f, 0.0f, 0.1f));
+    }
+    EXPECT_FALSE(laser.update(false, 1.0f, 0.0f, 0.1f));
+}
+
+TEST(Subordinates, OnlyEscortsTakeSlots)
+{
+    const ecs::EntityId a(1, 1), b(2, 1), c(3, 1);
+    ecs::Subordinates subs;
+    subs.list = {{.id = a},
+                 {.id = b, .occupation = ecs::Occupation::SectorMine},
+                 {.id = c}};
+    EXPECT_EQ(subs.getSlot(a), 0);
+    EXPECT_FALSE(subs.getSlot(b));
+    EXPECT_EQ(subs.getSlot(c), 1);
+    // The gap is closed
+    subs.list.erase(subs.list.begin());
+    EXPECT_EQ(subs.getSlot(c), 0);
+    EXPECT_FALSE(subs.getSlot(a));
 }
 
 TEST(WorldSetup, Turrets)
