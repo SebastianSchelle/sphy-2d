@@ -243,6 +243,9 @@ struct ModuleInfo
     def::ShipClass hangarMaxShipClassVal = def::ShipClass::Drone;
     string hangarSpace = "0";
     float hangarSpaceVal = 0.0f;
+    vec2 hangarLaunchFrom = vec2(0.0f);  // not in the UI, kept in the file
+    float hangarLaunchDistance = 8.0f;
+    bool turretPointDefense = false;
     /** `data.turret-type` / `data.num-barrels` for Turret modules. */
     string turretType = "Projectile";
     def::TurretType turretTypeVal = def::TurretType::Projectile;
@@ -492,7 +495,7 @@ class ModdingTools
                      bool selected);
     void drawColliders(gfx::RenderEngine& renderer);
     void drawSlots(gfx::RenderEngine& renderer);
-    void drawTextures(gfx::RenderEngine& renderer, int8_t zParent = 0);
+    void drawTextures(gfx::RenderEngine& renderer, int16_t zParent = 0);
     void drawConnectors(gfx::RenderEngine& renderer);
     void drawTurretExits(gfx::RenderEngine& renderer);
     void syncTurretNumBarrelsFromExits();

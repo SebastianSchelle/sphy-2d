@@ -42,7 +42,8 @@ resolveModuleHandle(const string& key,
 ShipRecipe ShipRecipe::fromYaml(const YAML::Node& node,
                                 con::ItemLib<gobj::Hull>& hullLib,
                                 con::ItemLib<gobj::Module>& moduleLib,
-                                const con::ItemLib<gobj::Race>& raceLib)
+                                const con::ItemLib<gobj::Race>& raceLib,
+                                const con::ItemLib<gobj::Drone>& droneLib)
 {
     ShipRecipe recipe;
     TRY_YAML_DICT(recipe.name, node["name"], "");
@@ -71,6 +72,20 @@ ShipRecipe ShipRecipe::fromYaml(const YAML::Node& node,
             auto handle = resolveModuleHandle(modId, moduleLib);
             recipe.modSlot.push_back({.slot = i, .modHandle = handle});
             i++;
+        }
+    }
+    if (const auto drones = node["drones"]; drones && drones.IsMap())
+    {
+        for (const auto& entry : drones)
+        {
+            const auto name = entry.first.as<string>();
+            const auto handle = droneLib.getHandle(name);
+            if (!handle.isValid())
+            {
+                LG_E("Recipe {}: drone {} not found", recipe.name, name);
+                continue;
+            }
+            recipe.drones.emplace_back(handle, entry.second.as<uint32_t>(0));
         }
     }
     return recipe;

@@ -105,6 +105,8 @@ struct Turret
     // Server only, the client reads them from the slot
     float minAngle = -M_PIf;
     float maxAngle = M_PIf;
+    // Enemy drone which is shot at instead of the target. Chosen by sysTurret
+    opool::DroneHandle drone = opool::DroneHandle::Invalid();
 };
 
 

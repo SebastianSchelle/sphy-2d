@@ -28,7 +28,6 @@ struct DmShipTask
         ecs::CollectFilter shipFilter;       // used without an own filter
         bool canMine = false;                // has turrets for it
         bool canSalvage = false;
-        bool canRepair = false;
         bool canResupply = false;
     };
 

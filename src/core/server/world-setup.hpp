@@ -55,7 +55,6 @@ struct RandomShipSetup
     {
         Any,
         Combat,  // more weapons than cargo bays, tools and so on
-        Repair,  // at least one repair turret
     };
     Role role = Role::Any;
     vec2 length = vec2(0.0f, 1e6f);  // min and max of the hull [m]
@@ -75,7 +74,6 @@ struct ShipSetup
         SectorMine,     // mines the asteroids of the sector
         SectorCollect,  // collects the items of the sector
         SectorSalvage,  // salvages the wrecks of the sector
-        SectorRepair,   // repairs the ships of its faction in the sector
         SectorResupply,  // delivers fuel to the ships of its faction
     };
 
@@ -112,6 +110,8 @@ struct ShipSetup
     std::optional<float> fuel;  // 0..1 of the tank in the hull, else default
     vector<std::pair<string, uint32_t>> cargo;  // item, quantity
     uint32_t randomCargo = 0;  // max. quantity of some random items
+    // Name, quantity. Instead of the ones of the blueprint
+    std::optional<vector<std::pair<string, uint32_t>>> drones;
     ecs::AttackTactics tactics = ecs::AttackTactics::HitAndRun;
 
     // Each of the ships gets its own subordinates, placed in the formation
@@ -153,13 +153,13 @@ struct ItemSetup
  * spawn:
  *   ships:
  *     - recipe: Mining Bee  # random if missing, limited by role and length
- *       role: any (default) | combat | repair
+ *       role: any (default) | combat
  *       length: [20, 50]  # of the hull [m], else the one closest to it
  *       player: true
  *       faction: Chads
  *       task: idle | sector-patrol | universe-patrol | patrol | goto | hunt |
  *             sector-mine | sector-collect | sector-salvage |
- *             sector-repair | sector-resupply
+ *             sector-resupply
  *       wreck: true  # destroyed ship, without player, task and subordinates.
  *                    # All of its cargo can be salvaged
  *       waypoints: [[0, 0], {sector: [1, 0], pos: [0, 0], arrive: flyby}]
@@ -170,6 +170,7 @@ struct ItemSetup
  *       shield: 0
  *       fuel: 0.1    # of the tank in the hull, 0..1
  *       cargo: {Iron Ore: 100}  # a number: up to this much of random items
+ *       drones: {Mining Drone: 4}  # instead of the ones of the recipe
  *       tactics: hit-and-run (default) | strafe | keep-range | broadside
  *       subordinates:
  *         formation: wedge (default) | column | line
@@ -180,7 +181,7 @@ struct ItemSetup
  *             count: 4
  *             occupation: escort (default) | idle | sector-mine |
  *                         sector-collect | sector-salvage |
- *                         sector-repair | sector-resupply |
+ *                         sector-resupply |
  *                         sector-patrol | hunt
  *             behaviour: hold | defend (default) | intercept  # for escorts
  *         They have no placement, player and task, but everything else. The

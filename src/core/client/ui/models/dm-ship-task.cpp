@@ -81,7 +81,6 @@ void DmShipTask::setValues(Values&& values)
         if (option != last.kind
             && ((option == TaskKind::SectorMine && !values.canMine)
                 || (option == TaskKind::SectorSalvage && !values.canSalvage)
-                || (option == TaskKind::SectorRepair && !values.canRepair)
                 || (option == TaskKind::SectorResupply && !values.canResupply)))
         {
             continue;

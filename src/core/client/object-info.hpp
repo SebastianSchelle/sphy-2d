@@ -45,14 +45,20 @@ std::optional<ui::DmObjectInfo> getItemInfo(mod::ModManager& modManager,
 /** What is left of a ship, nullptr for everything else */
 const ecs::Wreck* findWreck(Registry& reg, game_entity entity);
 
-/** At least one turret with this damage, e.g. Mining. False for wrecks */
 /** Has storage for fuel and a tractor beam to deliver it */
 bool canResupply(ecs::ClientRegistry& registry, const ecs::EntityId& ship);
 
+/** At least one turret with this damage, e.g. Mining. False for wrecks */
 bool hasTurret(ecs::ClientRegistry& registry,
                mod::ModManager& modManager,
                const ecs::EntityId& ship,
                def::DamageType type);
+
+/** At least one drone of this type, docked or in space. False for wrecks */
+bool hasDrones(ecs::ClientRegistry& registry,
+               mod::ModManager& modManager,
+               const ecs::EntityId& ship,
+               def::DroneType type);
 
 }  // namespace sphyc::objectinfo
 

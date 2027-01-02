@@ -1,7 +1,9 @@
 #ifndef LIB_RACE_HPP
 #define LIB_RACE_HPP
 
+#include <drone-def.hpp>
 #include <item-lib.hpp>
+#include <lib-textures.hpp>
 #include <std-inc.hpp>
 
 namespace gobj
@@ -13,6 +15,15 @@ struct Race
 {
     string name;
     string description;
+    /** The drones of all races are the same, only their images are different.
+     * From drone-skins in the YAML, invalid: default image of the drone */
+    vector<TexturesHandle> droneSkins =
+        vector<TexturesHandle>((size_t)def::DroneType::NumDroneTypes,
+                               TexturesHandle::Invalid());
+
+    /** @param node  name of the textures for each def::DroneType */
+    void readDroneSkins(const YAML::Node& node,
+                        const con::ItemLib<gobj::Textures>& texturesLib);
 
     static Race fromYaml(const YAML::Node& node);
 };

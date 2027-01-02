@@ -14,7 +14,6 @@ enum class TurretBehaviour : uint8_t
     Mine,    // all asteroids in range
     Hold,    // does not fire
     Salvage,  // all wrecks in range
-    Repair,   // all damaged friends in range
     Count,
 };
 

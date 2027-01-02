@@ -2,6 +2,7 @@
 #define LIB_RECIPES_HPP
 
 
+#include "lib-drone.hpp"
 #include "lib-hull.hpp"
 #include "lib-modules.hpp"
 
@@ -23,11 +24,14 @@ struct ShipRecipe
     gobj::RaceHandle race = gobj::RaceHandle::Invalid();
     gobj::HullHandle hullHandle;
     std::vector<RecipeModuleSlot> modSlot;
+    // In the hangar of a new ship, `drones` in YAML: name and quantity
+    std::vector<std::pair<gobj::DroneHandle, uint32_t>> drones;
 
     static ShipRecipe fromYaml(const YAML::Node& node,
                                con::ItemLib<gobj::Hull>& hullLib,
                                con::ItemLib<gobj::Module>& moduleLib,
-                               const con::ItemLib<gobj::Race>& raceLib);
+                               const con::ItemLib<gobj::Race>& raceLib,
+                               const con::ItemLib<gobj::Drone>& droneLib);
 };
 
 using ShipRecipeHandle = typename con::ItemLib<ShipRecipe>::Handle;

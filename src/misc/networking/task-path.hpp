@@ -33,7 +33,6 @@ enum class Kind : uint8_t
     Escort,
     Attack,
     Salvage,
-    Repair,
     Resupply,
     Count,
 };

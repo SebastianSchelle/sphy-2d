@@ -1,6 +1,7 @@
 #ifndef RENDER_ENGINE_HPP
 #define RENDER_ENGINE_HPP
 
+#include "draw-queue.hpp"
 #include "std-inc.hpp"
 #include <RmlUi/Core/RenderInterface.h>
 #include <bgfx/bgfx.h>
@@ -87,33 +88,6 @@ enum class PanDirection
     Stop = 0,
 };
 
-/**
- * Shader of a texture. All draw calls of a shader are drawn together, in the
- * order of the manifest. So the z-index is only compared within a layer.
- */
-enum class TexRectLayer : uint8_t
-{
-    Below,  // everything up to ships
-    Ship,   // with damage
-    Above,  // stations, projectiles, items, ...
-};
-
-struct ZSortEntry
-{
-    TexRectLayer layer;
-    uint32_t vecIdx;
-    int8_t zIndex;
-    uint16_t texArrayIdx;
-};
-
-struct TexRectDataWrapper
-{
-    bgfx::TextureHandle arrayHandle;
-    TexRectData texRectData;
-    bgfx::ViewId viewId;
-    TexRectLayer layer;
-};
-
 struct SelectionFrame
 {
     vec2 pos;   // center [m]
@@ -128,24 +102,35 @@ struct SelectionFrame
 class RenderEngine
 {
   public:
-    constexpr static const int8_t zIdxMapIconHull = 0;
-    constexpr static const int8_t zIdxMapIconStation = 100;
+    // Drawing order of everything in the world. Objects with the same index are
+    // sorted by shader and texture, see DrawQueue
+    constexpr static int16_t zIdxStars = -1000;
+    constexpr static int16_t zIdxDistantAsteroids = -900;
+    constexpr static int16_t zIdxDustBack = -800;
+    constexpr static int16_t zIdxGrid = -700;
+    constexpr static int16_t zIdxParticles = -600;  // light below all objects
 
-    constexpr static const int8_t zIdxAsteroid = -50;
-    constexpr static const int8_t zIdxShipHull = 0;
-    constexpr static const int8_t zIdxStation = 50;
-    constexpr static const int8_t zIdxProjectile = 99;
-    constexpr static const int8_t zIdxDrone = 100;
-    constexpr static const int8_t zIdxItem = 110;
+    constexpr static int16_t zIdxMapIconHull = 0;
+    constexpr static int16_t zIdxMapIconStation = 100;
 
-    enum class RenderState
-    {
-        Idle,
-        DrawTexRects,
-        DrawFullScreenTriangles,
-        DrawCompiledGeometry,
-        DrawTransient,
-    };
+    constexpr static int16_t zIdxAsteroid = -50;
+    // In the hangar, below the hull of the ship and all of its modules
+    constexpr static int16_t zIdxDroneBelow = -20;
+    constexpr static int16_t zIdxShipHull = 0;
+    constexpr static int16_t zIdxStation = 50;
+    constexpr static int16_t zIdxProjectile = 99;
+    constexpr static int16_t zIdxDrone = 100;
+    constexpr static int16_t zIdxItem = 110;
+    constexpr static int16_t zIdxWeld = 120;
+
+    constexpr static int16_t zIdxShape = 200;  // lines, circles, ...
+    constexpr static int16_t zIdxSpine = 300;
+    constexpr static int16_t zIdxBeam = 400;
+    constexpr static int16_t zIdxEffects = 500;  // fire, smoke and debris
+    constexpr static int16_t zIdxDustFront = 600;
+    // Information about ships
+    constexpr static int16_t zIdxSelection = 700;
+    constexpr static int16_t zIdxCrosshair = 800;
 
     RenderEngine(cfg::ConfigManager& config);
     ~RenderEngine();
@@ -290,7 +275,7 @@ class RenderEngine
                       const glm::vec2& size,
                       TextureHandle textureHandle,
                       float rotationRad,
-                      int8_t zIndex,
+                      int16_t zIndex,
                       uint32_t colorABGR = 0xffffffff,
                       bgfx::ViewId viewId = 0,
                       const glm::vec2& uvOffset = glm::vec2(0.0f),
@@ -310,7 +295,7 @@ class RenderEngine
                           const glm::vec2& size,
                           TextureHandle textureHandle,
                           float rotationRad,
-                          int8_t zIndex,
+                          int16_t zIndex,
                           const glm::vec2& uvOffset,
                           const glm::vec2& uvScale,
                           const ShipDamage& damage);
@@ -330,33 +315,37 @@ class RenderEngine
                        float rot,
                        float size,
                        TextureHandle textureHandle,
-                       int8_t zIndex,
+                       int16_t zIndex,
                        uint32_t colorABGR,
                        const ShipDamage& damage);
-    void flushQueuedTexRects();
+    /**
+     * Draws everything what is queued: all functions of the world only add it
+     * to the queue. Before the textures are changed, e.g. by the UI.
+     */
+    void flushDrawQueue();
 
     void queueSpine(const SpineDrawCommand& cmd,
-                    float zIndex = 0.0f,
+                    int16_t zIndex = zIdxSpine,
                     bgfx::ViewId viewId = 0);
     void drawShapeRectangle(const glm::vec2& pos,
                             const glm::vec2& size,
                             uint32_t colorABGR,
                             float thickness,
                             float rotationRad = 0.0f,
-                            float zIndex = 0.0f,
+                            int16_t zIndex = zIdxShape,
                             bgfx::ViewId viewId = 0);
     void drawEllipse(const glm::vec2& pos,
                      const glm::vec2& size,
                      uint32_t colorABGR,
                      float thickness,
                      float rotationRad = 0.0f,
-                     float zIndex = 0.0f,
+                     int16_t zIndex = zIdxShape,
                      bgfx::ViewId viewId = 0);
     void drawLine(const glm::vec2& start,
                   const glm::vec2& end,
                   uint32_t colorABGR,
                   float thickness,
-                  float zIndex = 0.0f,
+                  int16_t zIndex = zIdxShape,
                   bgfx::ViewId viewId = 0);
     /**
      * Beam of light. It is drawn over ships and asteroids.
@@ -372,6 +361,13 @@ class RenderEngine
                   float width,
                   bool hit,
                   uint32_t seed);
+    /**
+     * Arc and sparks of a tool which works at the hull of a ship
+     *
+     * @param dir   unit vector, away from the hull
+     * @param seed  number of the tool, for different sparks
+     */
+    void drawWeld(const glm::vec2& pos, const glm::vec2& dir, uint32_t seed);
     /** Light, drawn below ships and asteroids */
     void drawParticles(const std::vector<ParticleInstance>& particles);
     /** Of turrets and impacts, drawn above ships and asteroids */
@@ -416,47 +412,57 @@ class RenderEngine
     void cleanupGeometry();
     void updateOrtho();
 
-    bool changeRenderState(RenderState newState);
-    [[nodiscard]] bool allocateTransient(const bgfx::VertexLayout& layout);
-    void submitTransient();
-    /** False if the buffers for this frame are full, then do not draw */
-    [[nodiscard]] bool prepareTransient(const RenderState rstate,
-                                        const bgfx::ViewId viewId,
-                                        const bgfx::TextureHandle hTex,
-                                        const ShaderHandle shader,
-                                        const bgfx::VertexLayout& layout,
-                                        uint64_t state,
-                                        int numIdx,
-                                        int numVert);
-    void submitParticles(const std::vector<ParticleInstance>& particles,
+    /** The fallback if it does not exist, nullptr only without fallback */
+    const Texture* findTexture(TextureHandle handle);
+    /** @param texture  nullptr: none */
+    DrawKey makeDrawKey(bgfx::ViewId viewId,
+                        int16_t zIndex,
+                        ShaderHandle shader,
+                        const Texture* texture,
+                        uint64_t state);
+    /** With two triangles, see ibhRectangle */
+    template <typename Vertex>
+    void queueQuad(const DrawKey& key, const std::array<Vertex, 4>& vertices);
+    /** Shader for the whole window, callback() sets its uniforms */
+    void queueFullScreen(bgfx::ViewId viewId,
+                         int16_t zIndex,
                          ShaderHandle shader,
-                         uint64_t state);
+                         uint64_t state,
+                         std::function<void()> callback);
+    void queueParticles(const std::vector<ParticleInstance>& particles,
+                        ShaderHandle shader,
+                        int16_t zIndex,
+                        uint64_t state);
     void queueTexRect(const glm::vec2& pos,
                       const glm::vec2& size,
                       TextureHandle textureHandle,
                       float rotationRad,
-                      int8_t zIndex,
+                      int16_t zIndex,
                       uint32_t colorABGR,
                       bgfx::ViewId viewId,
                       const glm::vec2& uvOffset,
                       const glm::vec2& uvScale,
-                      TexRectLayer layer,
+                      ShaderHandle shader,
                       const glm::vec2& damageSeed);
+    /** Of a batch. False if the shader is not valid */
+    bool setDrawState(const DrawKey& key);
+    void submitDraw(const DrawKey& key);
+    void drawSprites(size_t first, size_t end);
+    void drawGeometries(size_t first, size_t end);
+    /** Of shaders for geometries, nullptr if it is another one */
+    const bgfx::VertexLayout* findVertexLayout(uint16_t program);
+    /** False if the buffers for this frame are full, then do not draw */
+    [[nodiscard]] bool allocateTransient(const bgfx::VertexLayout& layout);
     void warnBufferFull();
-    /** Sprites for the next draw call, the first one is not queued anymore */
-    uint32_t countSameBatch(const TexRectDataWrapper& first) const;
-    bool allocateForTexRects(uint32_t count);
-    void submitTexRects();
-    void flushQueuedTexRect();
 
     void enqueueShape(float shapeType,
                       const glm::vec2& pos,
                       const glm::vec2& size,
                       uint32_t colorABGR,
                       float thickness,
-                      float rotationRad = 0.0f,
-                      float zIndex = 0.0f,
-                      bgfx::ViewId viewId = 0);
+                      float rotationRad,
+                      int16_t zIndex,
+                      bgfx::ViewId viewId);
     void applyCameraSectorRebase();
     void saveViewCameraState(GameViewMode mode);
     void restoreViewCameraState(GameViewMode mode);
@@ -490,8 +496,8 @@ class RenderEngine
     ShaderHandle shaderHandleShapes = ShaderHandle::Invalid();
     ShaderHandle shaderHandleTexRect = ShaderHandle::Invalid();
     ShaderHandle shaderHandleShip = ShaderHandle::Invalid();
-    ShaderHandle shaderHandleTexRectTop = ShaderHandle::Invalid();
     ShaderHandle shaderHandleBeam = ShaderHandle::Invalid();
+    ShaderHandle shaderHandleWeld = ShaderHandle::Invalid();
     ShaderHandle shaderHandleParticle = ShaderHandle::Invalid();
     ShaderHandle shaderHandleMuzzle = ShaderHandle::Invalid();
     ShaderHandle shaderHandleSelection = ShaderHandle::Invalid();
@@ -524,7 +530,6 @@ class RenderEngine
     bool scissorRegionEnabled;
     int texWidth;
     int texHeight;
-    RenderState renderState;
     const bgfx::ViewId kWorldView = 0;
     const bgfx::ViewId kUiView = 1;
     glm::mat4 geomTransformMatrix;
@@ -533,15 +538,11 @@ class RenderEngine
     bgfx::TransientIndexBuffer tibGen;
     uint32_t trsIndCnt = 0;
     uint32_t trsVertCnt = 0;
-    uint32_t trsIndStart = 0;    // already submitted
     uint32_t trsLayoutHash = 0;  // 0: no buffer
     long lastBufferWarning = 0;
 
-    bgfx::TextureHandle currTex = BGFX_INVALID_HANDLE;
-    bgfx::ViewId currViewId = kWorldView;
-    TexRectLayer currLayer = TexRectLayer::Below;
-    ShaderHandle currShader = ShaderHandle::Invalid();
-    uint64_t currState = 0;
+    DrawQueue<TexRectData> drawQueue;
+    size_t maxTexPerDrawCall = 1024;
 
     bool hasShutdown = false;
     const def::WorldShape* worldShape = nullptr;
@@ -562,13 +563,6 @@ class RenderEngine
     // Of the current frame
     glm::dvec2 cameraGlobal = {0.0, 0.0};
     float metersPerPixel = 1.0f;
-
-    bgfx::InstanceDataBuffer idbTex;
-    size_t maxTexPerDrawCall = 1024;
-    size_t currentTexRectCount = 0;
-    uint32_t texRectCapacity = 0;
-    vector<TexRectDataWrapper> texRectData;
-    vector<ZSortEntry> texRectSorted;
 
     GameViewMode viewMode = GameViewMode::ThirdPerson;
 };

@@ -1,6 +1,7 @@
 #include "object-info.hpp"
 #include <algorithm>
 #include <comp-ident.hpp>
+#include <hangar-tool.hpp>
 #include <lib-asteroid.hpp>
 #include <turret-tool.hpp>
 
@@ -280,6 +281,19 @@ bool canResupply(ecs::ClientRegistry& registry, const ecs::EntityId& ship)
            && std::ranges::contains(hull->modules,
                                     gobj::ModuleType::Collector,
                                     &ecs::ModuleRef::slotType);
+}
+
+bool hasDrones(ecs::ClientRegistry& registry,
+               mod::ModManager& modManager,
+               const ecs::EntityId& ship,
+               def::DroneType type)
+{
+    auto& reg = registry.getRegistry();
+    const auto entity = registry.getEntity(ship, false);
+    const auto* hangar = reg.valid(entity) && !ecs::wreck::isWreck(reg, entity)
+                             ? reg.try_get<ecs::Hangar>(entity)
+                             : nullptr;
+    return hangar && mod::hasDrones(modManager, *hangar, type);
 }
 
 bool hasTurret(ecs::ClientRegistry& registry,

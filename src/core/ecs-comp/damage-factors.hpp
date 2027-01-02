@@ -29,7 +29,6 @@ struct DamageFactors
         at(DamageType::Ion) = {3.0f, 0.1f};
         at(DamageType::Mining) = {0.1f, 0.1f};   // made for stone
         at(DamageType::Salvage) = {0.1f, 0.1f};  // made for wrecks
-        at(DamageType::Repair) = {0.0f, 0.0f};
         at(DamageType::Collector) = {0.0f, 0.0f};
     }
     constexpr DamageFactor& at(def::DamageType type)

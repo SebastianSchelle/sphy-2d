@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <comp-phy.hpp>
 #include <comp-struct.hpp>
+#include <drone-orders.hpp>
 #include <lib-asteroid.hpp>
 #include <limits>
 #include <mod-manager.hpp>
@@ -55,6 +56,14 @@ static bool hasOre(TaskFunArgs* args,
 
 constexpr float kMargin = 10.0f;  // to the asteroid [m]
 
+static bool canMine(TaskFunArgs* args, const ecs::Hull& hull)
+{
+    // Depends on the turret groups
+    const auto range = getTurretRange(args, hull, TurretUse::Mine);
+    return (range && range->min > 0.0f)
+           || canUseDrones(args, def::DroneType::Mining);
+}
+
 TaskFunResult SectorMine::function(TaskFunArgs* args)
 {
     constexpr uint32_t kWaitInterval = 120;
@@ -67,9 +76,7 @@ TaskFunResult SectorMine::function(TaskFunArgs* args)
     {
         return TaskFunResult::EcsCompMissing;
     }
-    // Depends on the turret groups
-    const auto range = getTurretRange(args, *hull, TurretUse::Mine);
-    if (!range || range->min <= 0.0f
+    if (!canMine(args, *hull)
         || isStorageFull(reg->try_get<ecs::Storage>(args->entity),
                          gobj::ItemStorageType::Bulk))
     {
@@ -131,6 +138,7 @@ TaskFunResult SectorMine::function(TaskFunArgs* args)
     // Also looks at the asteroid, for turrets which only reach the front
     moveCtrl->startFollow(state.asteroid, stopDist);
     orderTurretsMine(args, *hull, state.asteroid, 3 * DEFAULT_INTERVAL);
+    orderDrones(args, state.asteroid, 3 * DEFAULT_INTERVAL);
     return TaskFunResult::Continue;
 }
 
@@ -176,8 +184,7 @@ TaskFunResult Mine::function(TaskFunArgs* args)
         SCHED_NEXT(1);
         return result;
     };
-    const auto range = getTurretRange(args, *hull, TurretUse::Mine);
-    if (!range || range->min <= 0.0f)
+    if (!canMine(args, *hull))
     {
         return finish(TaskFunResult::Failed);
     }
@@ -246,6 +253,7 @@ TaskFunResult Mine::function(TaskFunArgs* args)
     const float stopDist = ownSize + state.size + kMargin;
     moveCtrl->startFollow(state.current, stopDist);
     orderTurretsMine(args, *hull, state.current, 3 * DEFAULT_INTERVAL);
+    orderDrones(args, state.current, 3 * DEFAULT_INTERVAL);
     const float way =
         std::max(0.0f, glm::distance(target->pos, transform->pos) - stopDist);
     state.progress.value = asteroid->harvestProgress - asteroid->volume - way;

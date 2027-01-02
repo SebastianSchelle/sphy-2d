@@ -27,38 +27,10 @@ namespace taskdata
 {
 
 /**
- * Repairs the hulls of other ships of the own faction, one by one. Members of
- * the own formation first, then others in the area. Waits if nobody needs it.
+ * Pushes supplies to other ships of the own faction which have too little of
+ * them, one by one. Members of the own formation first, then others in the
+ * area. Waits if nobody needs it.
  */
-struct SectorRepair
-{
-    TASK_HEADER("sector-repair", 30);
-    TaskFunResult function(TaskFunArgs* args);
-
-    struct Config
-    {
-        WorkArea area;
-    };
-    Config config;
-    SupportState state;
-};
-
-/** Repairs a single ship, ends when its hull is complete */
-struct Repair
-{
-    TASK_HEADER("repair", 30);
-    TaskFunResult function(TaskFunArgs* args);
-    TaskProgress getProgress(TaskFunArgs* args) const;
-
-    struct Config
-    {
-        ecs::EntityId target = ecs::EntityId::Invalid();
-    };
-    Config config;
-    SupportState state;
-};
-
-/** As SectorRepair, pushes supplies to ships which have too little of them */
 struct SectorResupply
 {
     TASK_HEADER("sector-resupply", 30);
@@ -73,7 +45,7 @@ struct SectorResupply
     SupportState state;
 };
 
-/** As Repair */
+/** Supplies a single ship, ends when it has enough */
 struct Resupply
 {
     TASK_HEADER("resupply", 30);

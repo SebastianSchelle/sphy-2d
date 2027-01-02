@@ -8,6 +8,7 @@
 #include "task-basic.hpp"
 #include <cmath>
 #include <comp-struct.hpp>
+#include <hangar-tool.hpp>
 #include <lib-hull.hpp>
 #include <limits>
 #include <mod-manager.hpp>
@@ -129,6 +130,8 @@ struct ShipHull
         {
             storage->updateStatsFromEntity(entity, reg, ptrHandle);
         }
+        mod::updateHangar(
+            *ptrHandle->modManager, *ptrHandle->registryMapping, *reg, entity);
     }
 
     /** @param part  of the tank in the hull, replaces the fuel of the ship */

@@ -44,13 +44,6 @@ inline bool isSalvageTurret(ModManager& modManager,
     return getDamageType(modManager, turret) == def::DamageType::Salvage;
 }
 
-/** For the hulls of friendly ships */
-inline bool isRepairTurret(ModManager& modManager,
-                           const gobj::mdata::Turret& turret)
-{
-    return getDamageType(modManager, turret) == def::DamageType::Repair;
-}
-
 }  // namespace mod
 
 #endif

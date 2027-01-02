@@ -205,6 +205,9 @@ class Engine
     /** The defined recipe or a random one of the race of the faction */
     gobj::ShipRecipeHandle pickRecipe(const ShipSetup& ship,
                                       const string& faction);
+    /** Replaces the drones in the hangar of a new ship */
+    void
+    setDrones(entt::registry& reg, entt::entity entity, const ShipSetup& ship);
     void spawnSetupAsteroid(const AsteroidSetup& asteroid, uint32_t idx);
     void spawnSetupItem(const ItemSetup& item, uint32_t idx);
     dipl::FactionHandle getFactionHandle(const string& id) const;

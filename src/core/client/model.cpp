@@ -21,6 +21,7 @@
 #include <comp-turret.hpp>
 #include <exchange-sequence.hpp>
 #include <faction-logo.hpp>
+#include <hangar-tool.hpp>
 #include <model.hpp>
 #include <protocol.hpp>
 #include <user-interface.hpp>
@@ -407,6 +408,18 @@ void Model::processEvent(const event::Event& ev)
             else if constexpr (std::is_same_v<T, event::WreckState>)
             {
                 breakUpWreck(d.entity, playSounds);
+            }
+            else if constexpr (std::is_same_v<T, event::DroneDestroyed>)
+            {
+                const auto* drone = modManager->getDroneLib().getItem(
+                    gobj::DroneHandle(d.type));
+                if (drone && playSounds)
+                {
+                    constexpr float kSize = 2.0f;  // of the radius
+                    explode(toGlobalPos(ev.sectorId, d.pos),
+                            d.vel,
+                            kSize * drone->radius);
+                }
             }
             else if constexpr (std::is_same_v<T, event::BeamHitStart>)
             {
@@ -800,6 +813,7 @@ void Model::deleteOutdatedPoolObjects()
         sector->projectiles.deleteOutdated(time);
         sector->beams.deleteOutdated(time);
         sector->items.deleteOutdated(time);
+        sector->drones.deleteOutdated(time);
     }
 }
 
@@ -1333,6 +1347,44 @@ void Model::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
                     : std::function<void(world::Sector*, long)>());
             break;
         }
+        case prot::cmd::SEND_DATA_DRONE:
+        {
+            const bool destroyed = (flags & CMD_FLAG_DESTROYED) != 0;
+            handleSendOpool(
+                cmddes,
+                dataEndPos,
+                17 + 2 * 6,
+                [this, destroyed](world::Sector* sector,
+                                  bitsery::Deserializer<InputAdapter>& cmddes,
+                                  long frametime)
+                {
+                    GenericHandle32 handle;
+                    ecs::Transform transform;
+                    uint8_t state = 0;
+                    GenericHandle type;
+                    GenericHandle race;
+                    cmddes.object(handle);
+                    cmddes.object(transform);
+                    cmddes.value1b(state);
+                    cmddes.object(type);
+                    cmddes.object(race);
+                    sector->drones.updateObject(
+                        handle,
+                        opool::DroneClient::Params{
+                            .transform = transform,
+                            .below = (state & prot::cmd::DRONE_FLAG_BELOW) != 0,
+                            .welds = (state & prot::cmd::DRONE_FLAG_WELDS) != 0,
+                            .type = type,
+                            .race = race,
+                            .time = frametime},
+                        destroyed);
+                },
+                (flags & CMD_FLAG_SNAPSHOT)
+                    ? [](world::Sector* sector, long time)
+                    { sector->drones.setSnapshotTime(time); }
+                    : std::function<void(world::Sector*, long)>());
+            break;
+        }
         case prot::cmd::UPD_ECS_REALTIME:
             handleEcsRealtime(cmddes, dataEndPos);
             break;
@@ -1671,16 +1723,19 @@ void Model::updateObjectInfo()
     }
 }
 
-vector<ecs::EntityId> Model::findSelectedWith(def::DamageType type)
+vector<ecs::EntityId> Model::findSelectedWith(def::DamageType type,
+                                              def::DroneType drones)
 {
     vector<ecs::EntityId> ships;
-    std::ranges::copy_if(selectedEntities,
-                         std::back_inserter(ships),
-                         [&](const ecs::EntityId& id)
-                         {
-                             return objectinfo::hasTurret(
-                                 clientRegistry, *modManager, id, type);
-                         });
+    std::ranges::copy_if(
+        selectedEntities,
+        std::back_inserter(ships),
+        [&](const ecs::EntityId& id)
+        {
+            return objectinfo::hasTurret(clientRegistry, *modManager, id, type)
+                   || objectinfo::hasDrones(
+                       clientRegistry, *modManager, id, drones);
+        });
     return ships;
 }
 
@@ -1962,6 +2017,7 @@ void Model::drawRealtime(gfx::RenderEngine& renderer,
     drawRealtimeThrusterFire(renderer, bounds);
     drawRealtimeShips(renderer, bounds);
     drawRealtimeAsteroids(renderer, bounds);
+    drawRealtimeDrones(renderer, bounds);
     drawRealtimeProjectiles(renderer, bounds);
     drawRealtimeBeams(renderer, bounds);
     drawRealtimeItems(renderer, bounds);
@@ -2330,6 +2386,56 @@ void Model::drawRealtimeItems(gfx::RenderEngine& renderer,
     }
 }
 
+void Model::drawRealtimeDrones(gfx::RenderEngine& renderer,
+                               const vector<RealtimeDrawBounds>& drawBounds)
+{
+    // In the hangar of a ship, below its hull and all of its modules
+    for (const auto& bound : drawBounds)
+    {
+        auto* sector = world.getSector(bound.sectorId);
+        if (!sector)
+        {
+            continue;
+        }
+        const con::AABB visibleBounds = {
+            .lower = bound.aabb.lower - vec2(20.0f, 20.0f),
+            .upper = bound.aabb.upper + vec2(20.0f, 20.0f),
+        };
+        const vec2 offset =
+            world.getWorldPosSectorOffset(bound.sectorId,
+                                          renderer.getSectorOffsetX(),
+                                          renderer.getSectorOffsetY());
+        sector->drones.visit(
+            [&](const GenericHandle32& handle, const opool::DroneClient& drone)
+            {
+                opool::DroneMixer mix;
+                const auto* data =
+                    modManager->getDroneLib().getItem(drone.type);
+                if (data && sector->drones.interpolate(drone, rendertime, mix)
+                    && visibleBounds.containsPoint(mix.pos))
+                {
+                    drawTextures(
+                        renderer,
+                        mod::getDroneTextures(*modManager, *data, drone.race),
+                        mix.rot,
+                        mix.below ? gfx::RenderEngine::zIdxDroneBelow
+                                  : gfx::RenderEngine::zIdxDrone,
+                        offset + mix.pos);
+                    if (mix.welds)
+                    {
+                        const vec2 front =
+                            smath::rotateVec2(vec2(0.0f, 1.0f), mix.rot);
+                        renderer.drawWeld(offset + mix.pos
+                                              + data->radius * front,
+                                          -front,
+                                          handle.idx);
+                    }
+                }
+                return true;
+            });
+    }
+}
+
 void Model::drawRealtimeProjectiles(
     gfx::RenderEngine& renderer,
     const vector<RealtimeDrawBounds>& drawBounds)
@@ -2521,8 +2627,7 @@ void Model::drawRealtimeBeams(gfx::RenderEngine& renderer,
                                               handle.idx);
                             if (hit
                                 && beamD->damageType
-                                       != def::DamageType::Collector
-                                && beamD->damageType != def::DamageType::Repair)
+                                       != def::DamageType::Collector)
                             {
                                 drawBeamImpact(*beamD,
                                                bound.sectorId,
@@ -2792,7 +2897,7 @@ void Model::drawFactionLogos(gfx::RenderEngine& renderer,
         return;
     }
     // Above the hull, below the turrets on its roof
-    constexpr int8_t z = gfx::RenderEngine::zIdxShipHull + 1;
+    constexpr int16_t z = gfx::RenderEngine::zIdxShipHull + 1;
     const auto& base = textures->textures.front();
     const vec2 basePos(base.bounds.x, base.bounds.y);
     // A bit darker, like paint. Light colors would glow on the white hulls
@@ -2820,7 +2925,7 @@ void Model::drawFactionLogos(gfx::RenderEngine& renderer,
 
 void Model::drawModuleTextures(gfx::RenderEngine& renderer,
                                const ecs::Transform& parentTransform,
-                               const int8_t parentZ,
+                               const int16_t parentZ,
                                ecs::Hull& hull,
                                const glm::vec2& worldPos,
                                float damage,
@@ -2835,10 +2940,10 @@ void Model::drawModuleTextures(gfx::RenderEngine& renderer,
         game_entity moduleEntity = clientRegistry.getEntity(modRef.entityId);
         if (moduleEntity != entt::null)
         {
-            const int8_t moduleOffset =
+            const int16_t moduleOffset =
                 gobj::ModuleSlotZOffset[static_cast<uint8_t>(
                     modRef.moduleSlotType)];
-            const int8_t moduleZ = parentZ + moduleOffset;
+            const int16_t moduleZ = parentZ + moduleOffset;
             auto* anchorFixed = reg.try_get<ecs::AnchorFixed>(moduleEntity);
             auto* moduleTextures = reg.try_get<ecs::Textures>(moduleEntity);
             auto* module = reg.try_get<ecs::Module>(moduleEntity);
@@ -2878,7 +2983,7 @@ void Model::drawModuleTextures(gfx::RenderEngine& renderer,
                 const auto draw = [&](const GenericHandle& textures,
                                       const vec2& pos,
                                       float rot,
-                                      int8_t z)
+                                      int16_t z)
                 {
                     drawTextures(
                         renderer,
@@ -2888,7 +2993,7 @@ void Model::drawModuleTextures(gfx::RenderEngine& renderer,
                         worldPos + smath::rotateVec2(pos, parentTransform.rot),
                         &look);
                 };
-                int8_t z = moduleZ;
+                int16_t z = moduleZ;
                 const auto slot = moduleItem
                                       ? moduleItem->calcSlot({anchorFixed->pos,
                                                               anchorFixed->rot})
@@ -2924,7 +3029,7 @@ void Model::drawTexture(gfx::RenderEngine& renderer,
                         const GenericHandle texture,
                         float rot,
                         const vec2& size,
-                        const int8_t parentZ,
+                        const int16_t parentZ,
                         const glm::vec2& worldPos)
 {
     const mod::MappedTexture* mappedTexture =
@@ -2946,7 +3051,7 @@ void Model::drawTexture(gfx::RenderEngine& renderer,
 void Model::drawTextures(gfx::RenderEngine& renderer,
                          const ecs::Textures& textures,
                          float rot,
-                         const int8_t parentZ,
+                         const int16_t parentZ,
                          const glm::vec2& worldPos)
 {
     drawTextures(renderer, textures.texturesHandle, rot, parentZ, worldPos);
@@ -2955,7 +3060,7 @@ void Model::drawTextures(gfx::RenderEngine& renderer,
 void Model::drawTextures(gfx::RenderEngine& renderer,
                          gobj::TexturesHandle texHandle,
                          float rot,
-                         const int8_t parentZ,
+                         const int16_t parentZ,
                          const glm::vec2& worldPos,
                          const ShipLook* shipLook)
 {
@@ -3548,7 +3653,7 @@ Model::buildInteractMenu(const InteractTarget& target)
                 }
                 add("interact.follow", prot::cmd::SEL_CMD_FOLLOW);
             }
-            // Only for ships with the turrets for it
+            // Only for ships with the turrets or drones for it
             const auto addWork = [&](const string& label,
                                      uint16_t command,
                                      const vector<ecs::EntityId>& ships)
@@ -3572,33 +3677,19 @@ Model::buildInteractMenu(const InteractTarget& target)
             {
                 addWork("interact.mine",
                         prot::cmd::SEL_CMD_MINE,
-                        findSelectedWith(def::DamageType::Mining));
+                        findSelectedWith(def::DamageType::Mining,
+                                         def::DroneType::Mining));
             }
             if (ecs::wreck::isWreck(reg, entity))
             {
                 addWork("interact.salvage",
                         prot::cmd::SEL_CMD_SALVAGE,
-                        findSelectedWith(def::DamageType::Salvage));
+                        findSelectedWith(def::DamageType::Salvage,
+                                         def::DroneType::Salvage));
             }
             if (const auto* hull = reg.try_get<ecs::Hull>(entity);
                 hull && hull->hp > 0.0f)
             {
-                const auto* data = modManager->getHullLib().getItem(
-                    gobj::HullHandle(hull->hullHandle));
-                if (data && hull->hp < data->hullpoints)
-                {
-                    addWork("interact.repair",
-                            prot::cmd::SEL_CMD_REPAIR,
-                            findHelpers(target.entityId,
-                                        [this](const ecs::EntityId& id)
-                                        {
-                                            return objectinfo::hasTurret(
-                                                clientRegistry,
-                                                *modManager,
-                                                id,
-                                                def::DamageType::Repair);
-                                        }));
-                }
                 addWork("interact.resupply",
                         prot::cmd::SEL_CMD_RESUPPLY,
                         findHelpers(target.entityId,

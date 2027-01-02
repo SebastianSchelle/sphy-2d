@@ -60,8 +60,12 @@ class ShipPanel
 
     void setCollectFilter(const ecs::CollectFilter& filter);
     void setCombat(const ecs::Combat& combat);
+    void setDroneBehaviour(def::DroneType type, def::DroneBehaviour behaviour);
 
   private:
+    /** In the order of their types, all of a hangar */
+    vector<ui::ShipDroneValues> describeDrones(mod::ModManager& modManager,
+                                               const ecs::Hangar& hangar);
     /** All types, sorted by category and name */
     vector<ui::ShipCollectItem> getCollectItems(mod::ModManager& modManager);
     uint64_t getShipKey() const;

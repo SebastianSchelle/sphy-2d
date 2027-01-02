@@ -33,7 +33,6 @@ struct Turret
         Attack,     // ordered by the ship, see task-attack.hpp
         AttackAll,  // on its own, see ecs::TurretBehaviour::Attack
         Salvage,    // as Mine, for wrecks
-        Repair,     // friendly ships
         NumModes,
     };
 
@@ -63,7 +62,6 @@ struct Turret
     TaskFunResult funPlayer(TaskFunArgs* args);
     /** Asteroids or wrecks */
     TaskFunResult funMine(TaskFunArgs* args);
-    TaskFunResult funRepair(TaskFunArgs* args);
     TaskFunResult funAttack(TaskFunArgs* args);
     TaskFunResult funAttackAll(TaskFunArgs* args);
     /** False if the order is over, then the turret is switched off */
@@ -75,7 +73,7 @@ struct Turret
     struct ConfigPlayer
     {
     };
-    struct ConfigMine  // also for Salvage and Repair
+    struct ConfigMine  // also for Salvage
     {
         uint32_t endFrame = 0;  // as ConfigAttack, 0: no order, mines forever
         float range = 1.0f;     // part of the range which is used

@@ -11,6 +11,26 @@ Race Race::fromYaml(const YAML::Node& node)
     return race;
 }
 
+void Race::readDroneSkins(const YAML::Node& node,
+                          const con::ItemLib<gobj::Textures>& texturesLib)
+{
+    for (size_t i = 0; i < droneSkins.size(); ++i)
+    {
+        const string type(magic_enum::enum_name((def::DroneType)i));
+        string textures;
+        TRY_YAML_DICT(textures, node[type], "");
+        if (textures.empty())
+        {
+            continue;
+        }
+        droneSkins[i] = texturesLib.getHandle(textures);
+        if (!droneSkins[i].isValid())
+        {
+            LG_E("Race {}: textures {} of drones not found", name, textures);
+        }
+    }
+}
+
 RaceHandle readRace(const YAML::Node& node, const con::ItemLib<Race>& raceLib)
 {
     string name;

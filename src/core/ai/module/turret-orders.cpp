@@ -1,4 +1,5 @@
 #include "turret-orders.hpp"
+#include "drone-orders.hpp"
 #include <algorithm>
 #include <comp-ai.hpp>
 #include <comp-struct.hpp>
@@ -22,8 +23,6 @@ static ecs::TurretBehaviour getBehaviour(TurretUse use)
             return ecs::TurretBehaviour::Mine;
         case TurretUse::Salvage:
             return ecs::TurretBehaviour::Salvage;
-        case TurretUse::Repair:
-            return ecs::TurretBehaviour::Repair;
         default:
             return ecs::TurretBehaviour::Attack;
     }
@@ -33,10 +32,6 @@ static bool isSuitable(mod::ModManager& modManager,
                        const gobj::mdata::Turret& turret,
                        TurretUse use)
 {
-    if (mod::isRepairTurret(modManager, turret) != (use == TurretUse::Repair))
-    {
-        return false;
-    }
     switch (use)
     {
         case TurretUse::Weapon:
@@ -90,6 +85,19 @@ forTurrets(TaskFunArgs* args, const ecs::Hull& hull, TurretUse use, F&& clb)
             clb(*data, slot->entity, group);
         }
     }
+}
+
+/** Carriers can fight without turrets */
+static bool hasWeaponDrones(TaskFunArgs* args, TurretUse use)
+{
+    return (use == TurretUse::Attack || use == TurretUse::Weapon)
+           && canUseDrones(args, def::DroneType::Combat);
+}
+
+/** Distance from which the drones are sure to reach the target [m] */
+static float calcDroneAttackRange(TaskFunArgs* args)
+{
+    return 0.8f * args->ptrHandle->droneRange;
 }
 
 /** Range which is used by the group [m] */
@@ -182,6 +190,11 @@ getTurretRange(TaskFunArgs* args, const ecs::Hull& hull, TurretUse use)
                                                std::max(range->max, value)}
                                  : TurretRange{value, value};
                });
+    if (!range && hasWeaponDrones(args, use))
+    {
+        const float value = calcDroneAttackRange(args);
+        return TurretRange{value, value};
+    }
     return range;
 }
 
@@ -238,7 +251,10 @@ float orderTurretsAttack(TaskFunArgs* args,
                 range = std::max(range, calcRange(data, group));
             }
         });
-    return range;
+    orderDrones(args, target, frames);
+    return range <= 0.0f && hasWeaponDrones(args, use)
+               ? calcDroneAttackRange(args)
+               : range;
 }
 
 static void orderTurretsWork(TaskFunArgs* args,
@@ -248,9 +264,8 @@ static void orderTurretsWork(TaskFunArgs* args,
                              TurretUse use)
 {
     const Turret::Config order{
-        .mode = use == TurretUse::Salvage  ? Turret::Mode::Salvage
-                : use == TurretUse::Repair ? Turret::Mode::Repair
-                                           : Turret::Mode::Mine,
+        .mode = use == TurretUse::Salvage ? Turret::Mode::Salvage
+                                          : Turret::Mode::Mine,
         .configData =
             Turret::ConfigMine{.endFrame = args->ptrHandle->frameCnt + frames,
                                .preferred = target}};
@@ -282,14 +297,6 @@ void orderTurretsSalvage(TaskFunArgs* args,
                          uint32_t frames)
 {
     orderTurretsWork(args, hull, target, frames, TurretUse::Salvage);
-}
-
-void orderTurretsRepair(TaskFunArgs* args,
-                        const ecs::Hull& hull,
-                        const ecs::EntityId& target,
-                        uint32_t frames)
-{
-    orderTurretsWork(args, hull, target, frames, TurretUse::Repair);
 }
 
 }  // namespace ai

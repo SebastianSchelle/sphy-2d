@@ -1187,8 +1187,18 @@ void writeModuleDataYaml(YAML::Node& dataNode, const ModuleInfo& info)
         case gobj::ModuleType::Hangar:
             dataNode["max-ship-class"] = info.hangarMaxShipClass;
             dataNode["hangar-space"] = info.hangarSpaceVal;
+            dataNode["launch-from"] = info.hangarLaunchFrom;
+            dataNode["launch-distance"] = info.hangarLaunchDistance;
+            break;
+        case gobj::ModuleType::DroneLauncher:
+            dataNode["hangar-space"] = info.hangarSpaceVal;
+            dataNode["launch-distance"] = info.hangarLaunchDistance;
             break;
         case gobj::ModuleType::Turret:
+            if (info.turretPointDefense)
+            {
+                dataNode["point-defense"] = true;
+            }
             dataNode[kTurretTypeYamlKey] = info.turretType;
             dataNode[kTurretNumBarrelsYamlKey] = info.turretNumBarrelsVal;
             dataNode[kTurretRotSpeedYamlKey] = info.turretRotSpeedVal;
@@ -4561,7 +4571,6 @@ void ModdingTools::draw(gfx::RenderEngine& renderer)
     if (moddingModeIsActive(activeMode))
     {
         constexpr float kWorldAxesHalfExtent = 10000.0f;
-        constexpr float kWorldAxesZ = 100.0f;
         const float zoom = renderer.getWorldZoom();
         const float axisThickness = zoom > 1e-6f ? (2.0f / zoom) : 2.0f;
         /** 0.5 alpha (A=0x80). X axis y=0 green; Y axis x=0 red; ABGR. */
@@ -4570,15 +4579,11 @@ void ModdingTools::draw(gfx::RenderEngine& renderer)
         renderer.drawLine(glm::vec2(-kWorldAxesHalfExtent, 0.0f),
                           glm::vec2(kWorldAxesHalfExtent, 0.0f),
                           kAxisGreenAbgr,
-                          axisThickness,
-                          kWorldAxesZ,
-                          0);
+                          axisThickness);
         renderer.drawLine(glm::vec2(0.0f, -kWorldAxesHalfExtent),
                           glm::vec2(0.0f, kWorldAxesHalfExtent),
                           kAxisRedAbgr,
-                          axisThickness,
-                          kWorldAxesZ,
-                          0);
+                          axisThickness);
     }
     switch (activeMode)
     {
@@ -4589,9 +4594,9 @@ void ModdingTools::draw(gfx::RenderEngine& renderer)
             break;
         case ModdingToolsMode::Module:
         {
-            const int8_t z = gfx::RenderEngine::zIdxShipHull
-                             + gobj::ModuleSlotZOffset[static_cast<size_t>(
-                                 moduleInfo.slotTypeVal)];
+            const int16_t z = gfx::RenderEngine::zIdxShipHull
+                              + gobj::ModuleSlotZOffset[static_cast<size_t>(
+                                  moduleInfo.slotTypeVal)];
             // The center of the view is the rotation center of the turret
             const bool isTurret =
                 moduleInfo.moduleTypeVal == gobj::ModuleType::Turret;
@@ -4600,7 +4605,7 @@ void ModdingTools::draw(gfx::RenderEngine& renderer)
             const float rot =
                 isTurret ? -smath::degToRad(moduleInfo.turretRotVal) : 0.0f;
             const auto drawLayer =
-                [&](const vector<TextureInfo>& layer, int8_t layerZ)
+                [&](const vector<TextureInfo>& layer, int16_t layerZ)
             {
                 for (const auto& texture : layer)
                 {
@@ -4618,7 +4623,7 @@ void ModdingTools::draw(gfx::RenderEngine& renderer)
                         glm::vec2(texture.tileCntXVal, texture.tileCntYVal));
                 }
             };
-            const int8_t zTurret = z + (baseTextures.empty() ? 0 : 1);
+            const int16_t zTurret = z + (baseTextures.empty() ? 0 : 1);
             drawLayer(baseTextures, z);
             drawTextures(renderer, zTurret);
             drawLayer(moduleInfo.topTextures, zTurret + 1);
@@ -4644,7 +4649,7 @@ void ModdingTools::draw(gfx::RenderEngine& renderer)
     }
 }
 
-void ModdingTools::drawTextures(gfx::RenderEngine& renderer, int8_t zParent)
+void ModdingTools::drawTextures(gfx::RenderEngine& renderer, int16_t zParent)
 {
     for (size_t i = 0; i < textures.size(); ++i)
     {
@@ -4720,10 +4725,7 @@ void ModdingTools::drawColliders(gfx::RenderEngine& renderer)
         renderer.drawEllipse(glm::vec2(vertex.xVal, vertex.yVal),
                              dotRadius,
                              tintIfSelected(kColliderColor, sel),
-                             0.0f,
-                             0.0f,
-                             0.0f,
-                             0);
+                             0.0f);
     }
     if (collider.size() > 1)
     {
@@ -4739,9 +4741,7 @@ void ModdingTools::drawColliders(gfx::RenderEngine& renderer)
             renderer.drawLine(glm::vec2(a.xVal, a.yVal),
                               glm::vec2(b.xVal, b.yVal),
                               tintIfSelected(kColliderColor, selSeg),
-                              lineWidth,
-                              0.0f,
-                              0);
+                              lineWidth);
         }
     }
 }
@@ -4757,18 +4757,13 @@ void ModdingTools::drawConnectors(gfx::RenderEngine& renderer)
         const bool sel = selectedObjectType == SelectableObjectType::Connector
                          && selectedObjectIndex == static_cast<int>(i);
         const glm::vec2 p(c.posXVal, c.posYVal);
-        renderer.drawEllipse(
-            p, dotR, tintIfSelected(0xffffff00, sel), 0.0f, 0.0f, 0.0f, 0);
+        renderer.drawEllipse(p, dotR, tintIfSelected(0xffffff00, sel), 0.0f);
 
         const float rad = smath::degToRad(c.rotDegVal);
         const vec2 offset =
             -smath::rotateVec2(vec2(0.0f, gobj::kConnectorHeight / 2.0f), rad);
-        renderer.drawLine(p,
-                          p - 5.0f * offset,
-                          tintIfSelected(0xffffff00, sel),
-                          lineW,
-                          0.0f,
-                          0);
+        renderer.drawLine(
+            p, p - 5.0f * offset, tintIfSelected(0xffffff00, sel), lineW);
     }
 }
 
@@ -4782,7 +4777,7 @@ void ModdingTools::drawTurretExits(gfx::RenderEngine& renderer)
     {
         const glm::vec2 p0(exit.xVal, exit.yVal);
         const glm::vec2 p1(exit.xVal, exit.yVal + kTurretExitLineLength);
-        renderer.drawLine(p0, p1, kTurretExitColor, lineW, 0.0f, 0);
+        renderer.drawLine(p0, p1, kTurretExitColor, lineW);
     }
 }
 
@@ -4799,8 +4794,8 @@ void ModdingTools::drawRoofSlot(gfx::RenderEngine& renderer,
     const vec2 pos = glm::vec2(slot.posXVal, slot.posYVal);
     const vec2 vert = vec2(0.0f, 2.0f);
     const vec2 horz = vec2(2.0f, 0.0f);
-    renderer.drawLine(pos - vert, pos + vert, 0xffffff00, 1.0f / zoom, 0.0f, 0);
-    renderer.drawLine(pos - horz, pos + horz, 0xffffff00, 1.0f / zoom, 0.0f, 0);
+    renderer.drawLine(pos - vert, pos + vert, 0xffffff00, 1.0f / zoom);
+    renderer.drawLine(pos - horz, pos + horz, 0xffffff00, 1.0f / zoom);
 }
 
 void ModdingTools::drawThrusterMainSlot(gfx::RenderEngine& renderer,
@@ -5234,6 +5229,15 @@ bool ModdingTools::loadModuleDataFromPath(const string& path)
                     moduleInfo.hangarMaxShipClassVal = sc.value();
                 }
             }
+            TRY_YAML_DICT(moduleInfo.hangarLaunchFrom,
+                          dataNode["launch-from"],
+                          vec2(0.0f));
+            TRY_YAML_DICT(moduleInfo.hangarLaunchDistance,
+                          dataNode["launch-distance"],
+                          moduleInfo.hangarLaunchDistance);
+            TRY_YAML_DICT(moduleInfo.turretPointDefense,
+                          dataNode["point-defense"],
+                          false);
             if (dataNode["hangar-space"])
             {
                 moduleInfo.hangarSpaceVal =

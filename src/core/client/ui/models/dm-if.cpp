@@ -298,6 +298,21 @@ void DmIf::setupShipInfo()
                                        hShipInfo.DirtyVariable("win");
                                    }
                                });
+    events.registerOnchangeFun(
+        DmShipInfo::kDroneId,
+        [this]()
+        {
+            const auto changes = shipInfo.data.takeDroneChanges(tim::nowU());
+            for (const auto& change : changes)
+            {
+                ptrHandle->model->setDroneBehaviour(change.type,
+                                                    change.behaviour);
+            }
+            if (!changes.empty())
+            {
+                hShipInfo.DirtyVariable("win");
+            }
+        });
     events.registerOnclickFun(DmShipInfo::kFilterId,
                               [this](const vector<string>&)
                               { ui->collectFilterShow(); });

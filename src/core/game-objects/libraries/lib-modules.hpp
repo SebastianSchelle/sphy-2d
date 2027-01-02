@@ -93,6 +93,7 @@ enum class ModuleType : uint8_t
     Hangar,
     Turret,
     Collector,
+    DroneLauncher,  // small hangar on a turret slot, only for drones
 };
 
 namespace mdata
@@ -128,10 +129,23 @@ struct Storage
     float volume[static_cast<size_t>(gobj::ItemStorageType::NumStorageTypes)];
     static Storage fromYaml(const YAML::Node& node);
 };
+/**
+ * Hangar bay or drone launcher, both have one launch slot. Vehicles start
+ * there, fly away from the ship in a straight line and return the same way.
+ * Their systems and colliders are off until they are at the outer end.
+ */
 struct Hangar
 {
-    def::ShipClass maxShipClass;
-    float hangarSpace;
+    def::ShipClass maxShipClass = def::ShipClass::Drone;
+    float hangarSpace = 0.0f;  // [m^3]
+    // Start of the way in the space of the slot, +x is the outer side of a bay
+    // and the direction of the way. Drone launchers: always the center, to the
+    // nearest side of the ship [m]
+    vec2 launchFrom = vec2(0.0f);
+    float launchDistance = 8.0f;  // outer end of the way, to the hull [m]
+    // The way is below the ship, above it for drone launchers
+    bool isBay = true;
+
     static Hangar fromYaml(const YAML::Node& node);
 };
 struct Collector
@@ -191,6 +205,7 @@ struct Turret
     uint8_t numBarrels = 1;
     vector<vec2> barrelExits;
     float rotSpeed = 1.0f;
+    bool pointDefense = false;  // shoots at drones first
     // Where it sits on the module, for turrets in bays: position of the
     // rotation center [m] and direction of the angle 0 [rad], in the space of
     // the slot. `turret-offset` and `turret-rot` in YAML

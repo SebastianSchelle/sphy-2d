@@ -533,8 +533,8 @@ void MainWindow::renderUniverse(bool mouseOverUi)
         default:
             break;
     }
-    renderEngine.flushQueuedTexRects();
     renderEngine.drawSpaceDust(true);
+    renderEngine.flushDrawQueue();
 }
 
 void MainWindow::updateTooltip(bool mouseOverUi)
@@ -600,7 +600,7 @@ void MainWindow::renderModdingTools(bool mouseOverUi)
     }
     renderEngine.panWorld(panX, panY);
     moddingTools.draw(renderEngine);
-    renderEngine.flushQueuedTexRects();
+    renderEngine.flushDrawQueue();
 }
 
 bool MainWindow::isShiftPressed() const

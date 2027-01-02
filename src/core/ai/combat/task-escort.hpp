@@ -18,7 +18,7 @@ namespace taskdata
  * The flying is done by sysMoveCtrl (MoveMode::Follow). Enemies are attacked
  * according to the EscortBehaviour, afterwards the ship returns to its slot. It
  * also does if it gets too far away from the superior (Subordinates::maxDist).
- * Ships with repair turrets, or with fuel as cargo and tractor beams, help
+ * Ships with fuel as cargo and tractor beams supply
  * others: first the formation, then ships close to it. This comes before
  * fighting. They stay in their slot if they can help from there.
  *
@@ -43,7 +43,6 @@ struct Escort
     };
     struct Support
     {
-        support::Job job;
         SupportState state;
         bool leave = false;  // does not work from the slot
     };

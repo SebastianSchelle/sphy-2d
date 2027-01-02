@@ -1,5 +1,6 @@
 #include <camera-follow.hpp>
 #include <client-pool-obj.hpp>
+#include <comp-hangar.hpp>
 #include <comp-struct.hpp>
 #include <comp-tag.hpp>
 #include <event-queue.hpp>
@@ -898,7 +899,7 @@ TEST(Hull, DamageTypesHaveDifferentEffects)
     EXPECT_FLOAT_EQ(hull.hp, 100.0f - 5.0f * energy.hull);
 
     hull = ecs::Hull(0, 100.0f, 30.0f, GenericHandle::Invalid());
-    ecs::applyDamage(hull, 50.0f, factors.at(def::DamageType::Repair));
+    ecs::applyDamage(hull, 50.0f, factors.at(def::DamageType::Collector));
     EXPECT_EQ(hull.shield, 30.0f);
     EXPECT_EQ(hull.hp, 100.0f);
 }
@@ -1162,4 +1163,117 @@ TEST(Wreck, Age)
     EXPECT_FLOAT_EQ(lifetime.getAge(), 0.75f);
     lifetime.lifetime = -1.0f;
     EXPECT_FLOAT_EQ(lifetime.getAge(), 1.0f);
+}
+
+TEST(Hangar, DronesKeepTheirPlace)
+{
+    const GenericHandle mining{1, 1};
+    const GenericHandle salvage{2, 1};
+    const auto getVolume = [&](const GenericHandle& type)
+    {
+        return type == mining ? 6.0f : type == salvage ? 10.0f : 0.0f;
+    };
+    ecs::Hangar hangar;
+    hangar.capacity = 24.0f;
+    EXPECT_EQ(hangar.tryAdd(mining, 2, getVolume), 2);
+    EXPECT_EQ(hangar.tryAdd(salvage, 5, getVolume), 1);
+    EXPECT_EQ(hangar.tryAdd(mining, 1, getVolume), 0);
+    EXPECT_EQ(hangar.tryAdd(GenericHandle{3, 1}, 1, getVolume), 0);
+
+    const GenericHandle32 first{0, 1};
+    const GenericHandle32 second{1, 1};
+    EXPECT_TRUE(hangar.launch(mining, 7, first));
+    EXPECT_TRUE(hangar.launch(mining, 7, second));
+    EXPECT_FALSE(hangar.launch(mining, 7, {2, 1}));  // none left
+    EXPECT_EQ(hangar.countDocked(mining), 0);
+    EXPECT_EQ(hangar.countActive(mining), 2);
+    EXPECT_EQ(hangar.tryAdd(mining, 1, getVolume), 0);
+    EXPECT_FLOAT_EQ(hangar.calcUsed(getVolume), 22.0f);
+
+    // The same handle can exist in several sectors
+    EXPECT_TRUE(hangar.move(7, first, 8, second));
+    EXPECT_FALSE(hangar.dock(7, first, 0.0f));
+    EXPECT_TRUE(hangar.dock(8, second, 0.0f));
+    EXPECT_EQ(hangar.countDocked(mining), 1);
+    EXPECT_EQ(hangar.countActive(mining), 1);
+    EXPECT_TRUE(hangar.dock(7, second, 10.0f));
+    EXPECT_FALSE(hangar.dock(7, second, 0.0f));
+    EXPECT_EQ(hangar.countDocked(mining), 2);
+
+    // Has to charge before it can start again
+    EXPECT_EQ(hangar.countReady(mining), 1);
+    hangar.charge(6.0f);
+    EXPECT_EQ(hangar.countReady(mining), 1);
+    hangar.charge(6.0f);
+    EXPECT_EQ(hangar.countReady(mining), 2);
+}
+
+TEST(DroneClient, InterpolatesPositionAndRotation)
+{
+    opool::OpoolClient<opool::DroneClient> drones;
+    const GenericHandle32 handle{0, 1};
+    const auto send = [&](vec2 pos, float rot, bool below, long time)
+    {
+        drones.updateObject(handle,
+                            {.transform = {pos, rot},
+                             .below = below,
+                             .type = gobj::DroneHandle::Invalid(),
+                             .time = time});
+    };
+    send(vec2(0.0f, 0.0f), 3.0f, true, 1000);
+    send(vec2(10.0f, 0.0f), -3.0f, false, 2000);
+    opool::DroneMixer mix;
+    ASSERT_TRUE(drones.interpolate(*drones.find(handle), 1500, mix));
+    EXPECT_NEAR(mix.pos.x, 5.0f, 1e-3f);
+    // The short way, not through zero
+    EXPECT_NEAR(std::fabs(smath::angleError(mix.rot, M_PIf)), 0.0f, 1e-3f);
+    EXPECT_TRUE(mix.below);
+    ASSERT_TRUE(drones.interpolate(*drones.find(handle), 2000, mix));
+    EXPECT_FALSE(mix.below);
+}
+
+TEST(Drone, IsHitByFastShots)
+{
+    const GenericHandle own{1, 1};
+    const GenericHandle enemy{2, 1};
+    opool::Drone drone;
+    drone.transform.pos = vec2(10.0f, 1.0f);
+    drone.faction = own;
+    float time = 0.0f;
+    const auto shoot = [&](const vec2& way, const GenericHandle& faction)
+    { return drone.isHit(vec2(0.0f), way, 1.5f, faction, time); };
+    EXPECT_FALSE(shoot(vec2(20.0f, 0.0f), enemy));  // no collider in the bay
+    drone.proxyId = 0;
+    EXPECT_TRUE(shoot(vec2(20.0f, 0.0f), enemy));
+    EXPECT_NEAR(20.0f * time, 10.0f - std::sqrt(1.25f), 1e-3f);
+    EXPECT_FALSE(shoot(vec2(20.0f, 0.0f), own));
+    EXPECT_FALSE(shoot(vec2(8.0f, 0.0f), enemy));    // too short
+    EXPECT_FALSE(shoot(vec2(-20.0f, 0.0f), enemy));  // other direction
+    EXPECT_FALSE(shoot(vec2(0.0f, 20.0f), enemy));
+}
+
+TEST(Hangar, IsSentWithChargingDrones)
+{
+    const GenericHandle mining{1, 1};
+    ecs::Hangar hangar;
+    hangar.capacity = 36.0f;
+    hangar.bays = {{.slot = 4, .module = {7, 1}}};
+    EXPECT_EQ(
+        hangar.tryAdd(mining, 4, [](const GenericHandle&) { return 6.0f; }), 4);
+    EXPECT_TRUE(hangar.launch(mining, 7, {0, 1}));
+    EXPECT_TRUE(hangar.launch(mining, 7, {1, 1}));
+    EXPECT_TRUE(hangar.dock(7, {0, 1}, 12.0f));
+
+    std::vector<uint8_t> buf;
+    bitsery::Serializer<OutputAdapter> ser{OutputAdapter(buf)};
+    ser.object(hangar);
+    ser.adapter().flush();
+    const size_t size = ser.adapter().currentWritePos();
+    bitsery::Deserializer<InputAdapter> des{InputAdapter{buf.begin(), size}};
+    ecs::Hangar result;
+    des.object(result);
+    EXPECT_EQ(des.adapter().currentReadPos(), size);
+    EXPECT_EQ(result.countCharging(mining), 1);
+    EXPECT_EQ(result.countReady(mining), 2);
+    EXPECT_EQ(result.countActive(mining), 1);
 }

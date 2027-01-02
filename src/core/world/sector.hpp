@@ -39,12 +39,14 @@ struct SectorMoveRequest
 enum class BpUserType : uint8_t
 {
     Ecs,
-    Item
+    Item,
+    Drone,
 };
 union BpUserDataUnion
 {
     entt::entity ent;
     opool::ItemHandle itemHandle;
+    opool::DroneHandle droneHandle;
 };
 struct BpUserData
 {
@@ -128,6 +130,11 @@ class Sector
     void itemUpdateBroadphase(ecs::PtrHandle* ptrHandle,
                               opool::ItemHandle handle,
                               opool::Item& item);
+    /** Creates, moves or removes the collider. Removed if it is destroyed */
+    void updateDroneCollider(opool::DroneHandle handle,
+                             opool::Drone& drone,
+                             float radius,
+                             bool active);
     ecs::SectorRegistry* getRegistry()
     {
         return &sectorRegistry;
@@ -216,11 +223,13 @@ class Sector
     opool::OpoolClient<opool::ProjClient> projectiles;
     opool::OpoolClient<opool::BeamClient> beams;
     opool::OpoolClient<opool::ItemClient> items;
+    opool::OpoolClient<opool::DroneClient> drones;
 #endif
 #ifdef SERVER
     opool::ObjectPool<opool::Projectile> projectilePool;
     opool::ObjectPool<opool::Item> itemPool;
     opool::ObjectPool<opool::Beam> beamPool;
+    opool::ObjectPool<opool::Drone> dronePool;
     FastBodies fastBodies;
     vector<CollPrediction> collPredictions;
 #endif
@@ -268,6 +277,14 @@ inline void Sector::foreachOpool<opool::Beam>(
                                          opool::BeamHandle handle)> clb)
 {
     beamPool.foreach (clb);
+}
+
+template <>
+inline void Sector::foreachOpool<opool::Drone>(
+    std::function<con::FreeVecForeachRet(opool::Drone&,
+                                         opool::DroneHandle handle)> clb)
+{
+    dronePool.foreach (clb);
 }
 
 // template <> opool::Item* Sector::getOpool<opool::Item>(opool::ItemHandle handle)
@@ -322,6 +339,14 @@ Sector::spawnOpool<opool::Projectile>(ecs::PtrHandle* ptrHandle,
                                       const opool::Projectile& proj)
 {
     return projectilePool.spawnObject(proj);
+}
+
+template <>
+inline opool::DroneHandle
+Sector::spawnOpool<opool::Drone>(ecs::PtrHandle* ptrHandle,
+                                 const opool::Drone& drone)
+{
+    return dronePool.spawnObject(drone);
 }
 
 template <>

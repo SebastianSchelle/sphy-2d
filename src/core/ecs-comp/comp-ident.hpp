@@ -81,7 +81,7 @@ struct Flags
     Flags() : flags(0) {}
     Flag_t flags;
 
-    bool hasFlag(Flag f)
+    bool hasFlag(Flag f) const
     {
         return !!(flags & (Flag_t)f);
     }

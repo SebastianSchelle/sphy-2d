@@ -5,6 +5,7 @@
 #include "objb-ship.hpp"
 #include "ptr-handle.hpp"
 #include <engine.hpp>
+#include <hangar-tool.hpp>
 #include <mod-manager.hpp>
 #include <objb-recipes.hpp>
 
@@ -43,6 +44,20 @@ ecs::EntityId spawn(const gobj::ShipRecipeHandle handle,
     reg->emplace_or_replace<ecs::AssetId>(slot->entity, recipe->name);
     ShipHull::updateStats(params.ptrHandle, reg, slot->entity);
     ShipHull::setFuel(ptr, reg, slot->entity, ptr->fuelInitial);
+    for (const auto& [type, quantity] : recipe->drones)
+    {
+        auto* hangar = reg->try_get<ecs::Hangar>(slot->entity);
+        const uint32_t added =
+            hangar ? mod::addDrones(*ptr->modManager, *hangar, type, quantity)
+                   : 0;
+        if (added < quantity)
+        {
+            LG_W("Only {} of {} drones fit into {}",
+                 added,
+                 quantity,
+                 recipe->name);
+        }
+    }
 
     // Place at desired pos
     Transform::position(reg, slot->entity, params.pos, params.rot);

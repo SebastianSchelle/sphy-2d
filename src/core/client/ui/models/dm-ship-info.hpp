@@ -1,12 +1,13 @@
 #ifndef DM_SHIP_INFO_HPP
 #define DM_SHIP_INFO_HPP
 
-#include "dm-combat.hpp"
 #include "dm-check-button.hpp"
+#include "dm-combat.hpp"
 #include "widgets.hpp"
 #include <RmlUi/Core/DataModelHandle.h>
-#include <optional>
+#include <comp-hangar.hpp>
 #include <comp-turret-groups.hpp>
+#include <optional>
 #include <std-inc.hpp>
 
 namespace ui
@@ -77,6 +78,16 @@ struct ShipTurretValues
     size_t group = 0;
 };
 
+struct ShipDroneValues
+{
+    string name;
+    def::DroneType type = def::DroneType::Mining;
+    int active = 0;
+    int docked = 0;
+    int charging = 0;     // part of the docked ones
+    float volume = 0.0f;  // of a single one [m^3]
+};
+
 using ShipTurretGroups =
     std::array<ecs::TurretGroup, ecs::TurretGroups::kMaxGroups>;
 
@@ -99,6 +110,10 @@ struct ShipInfoValues
     bool canFilter = false;     // change the collect filter
     ecs::Combat combat;
     bool canFight = false;  // change the combat settings
+    vector<ShipDroneValues> drones;
+    decltype(ecs::Hangar::behaviour) droneBehaviour{};
+    float hangarCapacity = 0.0f;  // [m^3], 0: no hangar
+    bool canDrone = false;        // change the behaviour
 
     static void RegisterType(Rml::DataModelConstructor& constructor)
     {
@@ -166,30 +181,14 @@ struct ShipTurretGroup
     }
 };
 
-/** Dummy: a drone type with a selectable behaviour */
-struct ShipBehaviour
-{
-    string label;
-    widget::Select behaviour;
-
-    static void RegisterType(Rml::DataModelConstructor& constructor)
-    {
-        if (auto handle = constructor.RegisterStruct<ShipBehaviour>())
-        {
-            handle.RegisterMember("label", &ShipBehaviour::label);
-            handle.RegisterMember("behaviour", &ShipBehaviour::behaviour);
-        }
-        constructor.RegisterArray<vector<ShipBehaviour>>();
-    }
-};
-
-/** Dummy: there are no drones yet */
+/** All drones of one kind */
 struct ShipDrones
 {
     string label;
     int active = 0;
     int docked = 0;
-    int slots = 0;
+    int charging = 0;  // part of the docked ones
+    string volume;     // of all of them
 
     static void RegisterType(Rml::DataModelConstructor& constructor)
     {
@@ -198,9 +197,30 @@ struct ShipDrones
             handle.RegisterMember("label", &ShipDrones::label);
             handle.RegisterMember("active", &ShipDrones::active);
             handle.RegisterMember("docked", &ShipDrones::docked);
-            handle.RegisterMember("slots", &ShipDrones::slots);
+            handle.RegisterMember("charging", &ShipDrones::charging);
+            handle.RegisterMember("volume", &ShipDrones::volume);
         }
         constructor.RegisterArray<vector<ShipDrones>>();
+    }
+};
+
+/** For all drones of a type */
+struct ShipDroneBehaviour
+{
+    def::DroneType type = def::DroneType::Mining;
+    string label;
+    string info;  // explains the behaviour
+    widget::Select behaviour;
+
+    static void RegisterType(Rml::DataModelConstructor& constructor)
+    {
+        if (auto handle = constructor.RegisterStruct<ShipDroneBehaviour>())
+        {
+            handle.RegisterMember("label", &ShipDroneBehaviour::label);
+            handle.RegisterMember("info", &ShipDroneBehaviour::info);
+            handle.RegisterMember("behaviour", &ShipDroneBehaviour::behaviour);
+        }
+        constructor.RegisterArray<vector<ShipDroneBehaviour>>();
     }
 };
 
@@ -212,11 +232,17 @@ struct DmShipInfo
     static constexpr const char* kTurretId = "ship-turrets";
     static constexpr const char* kGroupId = "ship-turret-group";
     static constexpr const char* kFilterId = "ship-collect-filter-open";
+    static constexpr const char* kDroneId = "ship-drones";
 
     struct Assignment
     {
         size_t module;
         size_t group;
+    };
+    struct DroneChange
+    {
+        def::DroneType type;
+        def::DroneBehaviour behaviour;
     };
     using GroupChanges = vector<std::pair<size_t, ecs::TurretGroup>>;
 
@@ -227,15 +253,9 @@ struct DmShipInfo
     vector<ShipTurret> turrets;
     vector<ShipTurretGroup> turretGroups;
     CombatSettings combat;
-    vector<ShipDrones> drones{
-        {.label = "[shipinfo.drones.mining]", .docked = 5, .slots = 10},
-        {.label = "[shipinfo.drones.combat]", .docked = 1, .slots = 3},
-        {.label = "[shipinfo.drones.repair]",
-         .active = 1,
-         .docked = 1,
-         .slots = 1},
-    };
-    vector<ShipBehaviour> droneBehaviours;
+    vector<ShipDrones> drones;
+    string hangarSpace;  // used and maximum volume, empty without a hangar
+    vector<ShipDroneBehaviour> droneBehaviours;
 
     /** @param now  [us] */
     void setValues(ShipInfoValues&& newValues, long now)
@@ -260,6 +280,10 @@ struct DmShipInfo
         {
             newValues.combat = values.combat;
         }
+        if (!newShip && now < dronePendingUntil)
+        {
+            newValues.droneBehaviour = values.droneBehaviour;
+        }
         values = std::move(newValues);
         combat.show(values.combat, values.canFight);
         config.disabled = !values.canConfigure;
@@ -270,6 +294,31 @@ struct DmShipInfo
             buildWidgets();
         }
         showTurretValues();
+        showDrones();
+    }
+
+    /** Has to be called after the behaviour of a type has been changed */
+    vector<DroneChange> takeDroneChanges(long now)
+    {
+        vector<DroneChange> changes;
+        for (const auto& entry : droneBehaviours)
+        {
+            auto& current = values.droneBehaviour[(size_t)entry.type];
+            size_t number = 0;
+            if (values.canDrone && readNumber(entry.behaviour.value, number)
+                && number < (size_t)def::DroneBehaviour::Count
+                && (def::DroneBehaviour)number != current)
+            {
+                current = (def::DroneBehaviour)number;
+                changes.push_back({entry.type, current});
+            }
+        }
+        if (!changes.empty())
+        {
+            dronePendingUntil = now + kMaxDelay;
+            showDrones();
+        }
+        return changes;
     }
 
     /** The player has changed a combat setting, false if nothing is new */
@@ -356,7 +405,7 @@ struct DmShipInfo
         ShipInfoValues::RegisterType(constructor);
         ShipTurret::RegisterType(constructor);
         ShipTurretGroup::RegisterType(constructor);
-        ShipBehaviour::RegisterType(constructor);
+        ShipDroneBehaviour::RegisterType(constructor);
         ShipDrones::RegisterType(constructor);
         if (auto handle = constructor.RegisterStruct<DmShipInfo>())
         {
@@ -368,6 +417,7 @@ struct DmShipInfo
             handle.RegisterMember("turretGroups", &DmShipInfo::turretGroups);
             handle.RegisterMember("combat", &DmShipInfo::combat);
             handle.RegisterMember("drones", &DmShipInfo::drones);
+            handle.RegisterMember("hangarSpace", &DmShipInfo::hangarSpace);
             handle.RegisterMember("droneBehaviours",
                                   &DmShipInfo::droneBehaviours);
         }
@@ -378,6 +428,82 @@ struct DmShipInfo
 
     long pendingUntil = 0;  // shows the changes of the player until then [us]
     long combatPendingUntil = 0;
+    long dronePendingUntil = 0;
+
+    void showDrones()
+    {
+        struct Texts
+        {
+            const char* label;
+            const char* work;
+            const char* info;
+        };
+        static constexpr std::array<Texts,
+                                    (size_t)def::DroneType::NumDroneTypes>
+            texts = {Texts{"[shipinfo.drones.mining]",
+                           "[shipinfo.behaviour.mine]",
+                           "[shipinfo.drones.mining.info]"},
+                     Texts{"[shipinfo.drones.salvage]",
+                           "[shipinfo.behaviour.salvage]",
+                           "[shipinfo.drones.salvage.info]"},
+                     Texts{"[shipinfo.drones.combat]",
+                           "[shipinfo.behaviour.attack]",
+                           "[shipinfo.drones.combat.info]"},
+                     Texts{"[shipinfo.drones.freight]",
+                           "[shipinfo.behaviour.collect]",
+                           "[shipinfo.drones.freight.info]"},
+                     Texts{"[shipinfo.drones.repair]",
+                           "[shipinfo.behaviour.repair]",
+                           "[shipinfo.drones.repair.info]"}};
+        drones.clear();
+        float used = 0.0f;
+        vector<def::DroneType> types;
+        for (const auto& drone : values.drones)
+        {
+            const float volume =
+                float(drone.active + drone.docked) * drone.volume;
+            used += volume;
+            drones.push_back({.label = drone.name,
+                              .active = drone.active,
+                              .docked = drone.docked,
+                              .charging = drone.charging,
+                              .volume = fmt::format("{:.0f}", volume)});
+            if (!std::ranges::contains(types, drone.type))
+            {
+                types.push_back(drone.type);
+            }
+        }
+        hangarSpace =
+            values.hangarCapacity > 0.0f
+                ? fmt::format("{:.0f} / {:.0f}", used, values.hangarCapacity)
+                : "";
+        // An open list of options must not be rebuilt all the time
+        if (!std::ranges::equal(
+                types, droneBehaviours, {}, {}, &ShipDroneBehaviour::type))
+        {
+            droneBehaviours.clear();
+            for (const auto type : types)
+            {
+                const auto& text = texts[(size_t)type];
+                droneBehaviours.push_back(
+                    {.type = type,
+                     .label = text.label,
+                     .behaviour = {
+                         .id = kDroneId,
+                         .options = {{"0", text.work},
+                                     {"1", "[shipinfo.behaviour.docked]"}}}});
+            }
+        }
+        for (auto& entry : droneBehaviours)
+        {
+            const auto behaviour = values.droneBehaviour[(size_t)entry.type];
+            entry.behaviour.value = std::to_string((int)behaviour);
+            entry.behaviour.disabled = !values.canDrone;
+            entry.info = behaviour == def::DroneBehaviour::Work
+                             ? texts[(size_t)entry.type].info
+                             : "[shipinfo.behaviour.docked.info]";
+        }
+    }
 
     void showTurretValues()
     {
@@ -395,8 +521,7 @@ struct DmShipInfo
                      "[shipinfo.behaviour.attack.info]",
                      "[shipinfo.behaviour.mine.info]",
                      "[shipinfo.behaviour.hold.info]",
-                     "[shipinfo.behaviour.salvage.info]",
-                     "[shipinfo.behaviour.repair.info]"};
+                     "[shipinfo.behaviour.salvage.info]"};
         for (size_t i = 0; i < turretGroups.size(); ++i)
         {
             const auto& group = values.turretGroups[i];
@@ -406,10 +531,10 @@ struct DmShipInfo
                 values.turrets, i, &ShipTurretValues::group);
             widgets.hasPriority =
                 group.behaviour == ecs::TurretBehaviour::Attack;
-            widgets.hasRange = widgets.hasPriority
-                               || group.behaviour == ecs::TurretBehaviour::Mine
-                               || group.behaviour == ecs::TurretBehaviour::Salvage
-                               || group.behaviour == ecs::TurretBehaviour::Repair;
+            widgets.hasRange =
+                widgets.hasPriority
+                || group.behaviour == ecs::TurretBehaviour::Mine
+                || group.behaviour == ecs::TurretBehaviour::Salvage;
             widgets.info = infos[(size_t)group.behaviour];
             widgets.behaviour.value = std::to_string((int)group.behaviour);
             widgets.priority.value = std::to_string((int)group.priority);
@@ -437,7 +562,6 @@ struct DmShipInfo
                                            {"1", "[shipinfo.behaviour.attack]"},
                                            {"2", "[shipinfo.behaviour.mine]"},
                                            {"4", "[shipinfo.behaviour.salvage]"},
-                                           {"5", "[shipinfo.behaviour.repair]"},
                                            {"3", "[shipinfo.behaviour.hold]"}}},
                  .priority = {.id = kTurretId,
                               .options = {{"0", "[shipinfo.priority.nearest]"},
@@ -460,17 +584,6 @@ struct DmShipInfo
                 turret.cells.push_back(
                     {.id = kGroupId, .args = fmt::format("{},{}", i, group)});
             }
-        }
-        droneBehaviours.clear();
-        for (const auto& drone : drones)
-        {
-            droneBehaviours.push_back(
-                {.label = drone.label,
-                 .behaviour = {
-                     .id = "drone-behaviour",
-                     .value = "auto",
-                     .options = {{"auto", "[shipinfo.behaviour.auto]"},
-                                 {"docked", "[shipinfo.behaviour.docked]"}}}});
         }
     }
 };

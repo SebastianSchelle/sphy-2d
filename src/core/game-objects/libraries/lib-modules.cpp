@@ -153,6 +153,9 @@ Hangar Hangar::fromYaml(const YAML::Node& node)
     hangar.maxShipClass = magic_enum::enum_cast<def::ShipClass>(shipClassStr)
                               .value_or(def::ShipClass::Drone);
     TRY_YAML_DICT(hangar.hangarSpace, node["hangar-space"], 0.0f);
+    TRY_YAML_DICT(hangar.launchFrom, node["launch-from"], hangar.launchFrom);
+    TRY_YAML_DICT(
+        hangar.launchDistance, node["launch-distance"], hangar.launchDistance);
     return hangar;
 }
 
@@ -200,6 +203,8 @@ Turret Turret::fromYaml(const YAML::Node& node,
     turret.numBarrels =
         static_cast<uint8_t>(std::min<size_t>(255, turret.barrelExits.size()));
     TRY_YAML_DICT(turret.rotSpeed, node["rot-speed"], turret.rotSpeed);
+    TRY_YAML_DICT(
+        turret.pointDefense, node["point-defense"], turret.pointDefense);
 
     TRY_YAML_DICT(turret.offset, node["turret-offset"], turret.offset);
     float rotDeg = 0.0f;
@@ -362,6 +367,21 @@ Module Module::fromYaml(const YAML::Node& node,
             case ModuleType::Hangar:
                 module.data = mdata::Hangar::fromYaml(dataNode);
                 break;
+            case ModuleType::DroneLauncher:
+            {
+                // No ships, see mdata::Hangar
+                auto launcher = mdata::Hangar::fromYaml(dataNode);
+                launcher.maxShipClass = def::ShipClass::Drone;
+                launcher.launchFrom = vec2(0.0f);
+                launcher.isBay = false;
+                module.data = launcher;
+                if (module.slotType != ModuleSlotType::RoofS_Common)
+                {
+                    LG_E("Drone launcher {} needs a small turret slot",
+                         module.name);
+                }
+                break;
+            }
             case ModuleType::Collector:
                 module.data = mdata::Collector::fromYaml(dataNode, beamLib);
                 break;

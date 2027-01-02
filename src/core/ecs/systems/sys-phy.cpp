@@ -1027,6 +1027,10 @@ static void findCollisionPairs(world::Sector* sector, PtrHandle* ptrHandle)
                         ptrHandle, sector, entity, data.data.itemHandle);
                     return;
                 }
+                if (data.type != world::BpUserType::Ecs)
+                {
+                    return;  // sysDrone handles the drones
+                }
                 const auto other = data.data.ent;
                 if (entity == other || !reg->valid(other)
                     || !reg->all_of<Broadphase, Collider, Flags>(other))

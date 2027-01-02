@@ -5,6 +5,7 @@
 #include <cmath>
 #include <comp-ai.hpp>
 #include <comp-collavoid.hpp>
+#include <comp-hangar.hpp>
 #include <comp-ident.hpp>
 #include <comp-lifetime.hpp>
 #include <comp-phy.hpp>
@@ -163,6 +164,7 @@ template <typename Reg, typename Ent> void stripShip(Reg& reg, Ent entity)
                         PhyThrust,
                         Storage,
                         FactionId,
+                        Hangar,
                         Subordinates,
                         Superior>(entity);
 }

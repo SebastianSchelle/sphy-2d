@@ -5,6 +5,7 @@
 #include <comp-collect-filter.hpp>
 #include <comp-combat.hpp>
 #include <comp-gfx.hpp>
+#include <comp-hangar.hpp>
 #include <comp-ident.hpp>
 #include <comp-lifetime.hpp>
 #include <comp-phy.hpp>
@@ -120,6 +121,7 @@ void ComponentFactory::registerAllComponents()
     registerComponent<ecs::Combat>();
     registerComponent<ecs::TurretGroups>();
     registerComponent<ecs::CollectFilter>();
+    registerComponent<ecs::Hangar>();
 }
 
 AssetFactory::AssetFactory() {}

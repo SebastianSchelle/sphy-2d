@@ -166,6 +166,25 @@ target_include_directories(
 )
 
 add_executable(
+    test-draw-queue
+    test/test-draw-queue.cpp
+)
+target_link_libraries(
+    test-draw-queue
+    PRIVATE
+    helper
+    ${TEST_LIBS}
+)
+target_include_directories(
+    test-draw-queue
+    PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/client/render
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/bitsery/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/glm
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/entt/src
+)
+
+add_executable(
     test-coll-sweep
     test/test-coll-sweep.cpp
 )
@@ -346,6 +365,7 @@ target_include_directories(
 
 include(GoogleTest)
 gtest_discover_tests(test-shelf-allocator)
+gtest_discover_tests(test-draw-queue)
 gtest_discover_tests(test-coll-sweep)
 gtest_discover_tests(test-collision)
 gtest_discover_tests(test-navigation)

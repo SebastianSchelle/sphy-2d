@@ -10,7 +10,6 @@
 #include <mod-manager.hpp>
 #include <sector.hpp>
 #include <target-tracker.hpp>
-#include <turret-orders.hpp>
 
 namespace ai::support
 {
@@ -18,8 +17,7 @@ namespace ai::support
 namespace
 {
 
-constexpr float kRepairBelow = 0.98f;  // part of the hull points
-constexpr float kMargin = 15.0f;       // to the other ship [m]
+constexpr float kMargin = 15.0f;  // to the other ship [m]
 // Targets can move, so do not use the whole range
 constexpr float kRangePart = 0.8f;
 
@@ -124,7 +122,7 @@ void forCollectors(TaskFunArgs* args, const ecs::Hull& hull, F&& clb)
 
 /** Missing part, 0: nothing */
 float calcNeed(TaskFunArgs* args,
-               const Job& job,
+               const Supplies& supplies,
                entt::entity other,
                bool started)
 {
@@ -137,12 +135,7 @@ float calcNeed(TaskFunArgs* args,
     {
         return 0.0f;
     }
-    if (job.kind == Kind::Repair)
-    {
-        const float part = hull->hp / std::max(data->hullpoints, 1e-3f);
-        return part < (started ? 1.0f : kRepairBelow) ? 1.0f - part : 0.0f;
-    }
-    const auto fuel = job.supplies.fuel ? readFuel(args, other) : std::nullopt;
+    const auto fuel = supplies.fuel ? readFuel(args, other) : std::nullopt;
     if (!fuel || fuel->storage->calcFittingQuantity(*fuel->item) == 0)
     {
         return 0.0f;
@@ -160,16 +153,9 @@ float calcNeed(TaskFunArgs* args,
 }  // namespace
 
 std::optional<float>
-getRange(TaskFunArgs* args, const ecs::Hull& hull, const Job& job)
+getRange(TaskFunArgs* args, const ecs::Hull& hull, const Supplies& supplies)
 {
-    if (job.kind == Kind::Repair)
-    {
-        // Depends on the turret groups
-        const auto range = getTurretRange(args, hull, TurretUse::Repair);
-        return range && range->min > 0.0f ? std::optional(range->min)
-                                          : std::nullopt;
-    }
-    if (!job.supplies.fuel || calcSurplus(args) < 1.0f)
+    if (!supplies.fuel || calcSurplus(args) < 1.0f)
     {
         return std::nullopt;
     }
@@ -195,11 +181,11 @@ bool isSupplyShip(TaskFunArgs* args, const ecs::Hull& hull)
 }
 
 bool needsHelp(TaskFunArgs* args,
-               const Job& job,
+               const Supplies& supplies,
                entt::entity other,
                bool started)
 {
-    return calcNeed(args, job, other, started) > 0.0f;
+    return calcNeed(args, supplies, other, started) > 0.0f;
 }
 
 bool isComrade(const entt::registry& reg, entt::entity self, entt::entity other)
@@ -211,7 +197,8 @@ bool isComrade(const entt::registry& reg, entt::entity self, entt::entity other)
            || (others && others->id == reg.get<ecs::EntityId>(self));
 }
 
-ecs::EntityId find(TaskFunArgs* args, const Job& job, const Filter& filter)
+ecs::EntityId
+find(TaskFunArgs* args, const Supplies& supplies, const Filter& filter)
 {
     const auto& reg = *args->sector->getRegistry()->getRegistry();
     const vec2 pos = reg.get<ecs::Transform>(args->entity).pos;
@@ -220,7 +207,7 @@ ecs::EntityId find(TaskFunArgs* args, const Job& job, const Filter& filter)
     for (const auto [entity, id, hull, tr] :
          reg.view<ecs::EntityId, ecs::Hull, ecs::Transform>().each())
     {
-        const float need = calcNeed(args, job, entity, false);
+        const float need = calcNeed(args, supplies, entity, false);
         if (need <= 0.0f)
         {
             continue;
@@ -262,17 +249,8 @@ float calcGap(TaskFunArgs* args, entt::entity other)
             - TargetTracker::readSize(args->sector, other, args->ptrHandle));
 }
 
-void help(TaskFunArgs* args,
-          const ecs::Hull& hull,
-          const Job& job,
-          const ecs::EntityId& other,
-          uint32_t frames)
+void help(TaskFunArgs* args, const ecs::Hull& hull, const ecs::EntityId& other)
 {
-    if (job.kind == Kind::Repair)
-    {
-        orderTurretsRepair(args, hull, other, frames);
-        return;
-    }
     const auto& reg = *args->sector->getRegistry()->getRegistry();
     const auto* slot = args->ptrHandle->registryMapping->getEntity(other);
     const auto fuel = slot ? readFuel(args, slot->entity) : std::nullopt;
@@ -307,14 +285,8 @@ void help(TaskFunArgs* args,
         });
 }
 
-float readLevel(TaskFunArgs* args, const Job& job, entt::entity other)
+float readLevel(TaskFunArgs* args, entt::entity other)
 {
-    const auto* hull =
-        args->sector->getRegistry()->getRegistry()->try_get<ecs::Hull>(other);
-    if (job.kind == Kind::Repair)
-    {
-        return hull ? hull->hp : 0.0f;
-    }
     const auto fuel = readFuel(args, other);
     return fuel ? fuel->units : 0.0f;
 }

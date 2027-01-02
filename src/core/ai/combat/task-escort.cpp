@@ -191,101 +191,93 @@ Escort::Helps Escort::help(TaskFunArgs* args, const SuperiorInfo* superior)
             : reg.get<ecs::Transform>(args->entity).pos;
     const bool hold =
         superior && superior->behaviour == ecs::EscortBehaviour::Hold;
-    for (const auto kind : {support::Kind::Repair, support::Kind::Resupply})
+    const support::Supplies supplies;
+    const auto range = support::getRange(args, hull, supplies);
+    if (!range || !support::isSupplyShip(args, hull))
     {
-        const support::Job job{.kind = kind};
-        const auto range = support::getRange(args, hull, job);
-        if (!range
-            || (kind == support::Kind::Resupply
-                && !support::isSupplyShip(args, hull)))
-        {
-            continue;
-        }
-        const float maxDist = superior ? superior->maxDist : 0.0f;
-        const float nearby =
-            getEngageArea(ecs::EscortBehaviour::Defend, maxDist, 0.0f).radius;
-        const auto isAllowed =
-            [&](const ecs::EntityId& id, const vec2& pos, bool isComrade)
-        {
-            const float dist = glm::distance(pos, center);
-            return !superior || id == config.superior
-                   || (isComrade ? dist <= maxDist : dist <= nearby);
-        };
-        const auto getTarget = [&]() -> entt::entity
-        {
-            const auto* slot =
-                state.support && state.support->job.kind == kind
-                    ? args->ptrHandle->registryMapping->getEntity(
-                          state.support->state.target)
-                    : nullptr;
-            return slot && slot->sectorId == args->sector->getId()
-                           && reg.all_of<ecs::Transform>(slot->entity)
-                       ? slot->entity
-                       : entt::entity(entt::null);
-        };
-        auto target = getTarget();
-        bool isComrade = false;
-        if (target != entt::null)
-        {
-            isComrade = support::isComrade(reg, args->entity, target);
-            if (!support::needsHelp(args, job, target, true)
-                || !isAllowed(state.support->state.target,
-                              reg.get<ecs::Transform>(target).pos,
-                              isComrade))
-            {
-                target = entt::null;
-            }
-        }
-        if (target == entt::null || !isComrade)
-        {
-            // Others only as long as no comrade needs it
-            const auto next = support::find(
-                args,
-                job,
-                [&](const ecs::EntityId& id, const vec2& pos, bool comrade)
-                {
-                    return (comrade || target == entt::null)
-                           && isAllowed(id, pos, comrade);
-                });
-            if (next != ecs::EntityId::Invalid())
-            {
-                state.support = Support{.job = job};
-                state.support->state.start(next);
-                target = getTarget();
-            }
-        }
-        if (target == entt::null)
-        {
-            continue;
-        }
-        auto& current = state.support->state;
-        const float way =
-            std::max(0.0f, support::calcGap(args, target) - 0.9f * *range);
-        if (way <= 0.0f)
-        {
-            support::help(
-                args, hull, job, current.target, 3 * DEFAULT_INTERVAL);
-        }
-        // Others can be in the line of fire, then the slot does not help
-        current.updateProgress(support::readLevel(args, job, target), 0.0f);
-        state.support->leave =
-            !hold
-            && (state.support->leave || !superior || way > 0.0f
-                || !current.watchdog.update(
-                    current.progress, args->ptrHandle->simTime, kSlotTimeout));
-        if (!state.support->leave)
-        {
-            return Helps::FromSlot;
-        }
-        args->sector->getRegistry()
-            ->getRegistry()
-            ->get<ecs::MoveCtrl>(args->entity)
-            .startFollow(current.target,
-                         support::calcDist(args, target, *range));
-        return Helps::Outside;
+        state.support.reset();
+        return Helps::No;
     }
-    state.support.reset();
-    return Helps::No;
+    const float maxDist = superior ? superior->maxDist : 0.0f;
+    const float nearby =
+        getEngageArea(ecs::EscortBehaviour::Defend, maxDist, 0.0f).radius;
+    const auto isAllowed =
+        [&](const ecs::EntityId& id, const vec2& pos, bool isComrade)
+    {
+        const float dist = glm::distance(pos, center);
+        return !superior || id == config.superior
+               || (isComrade ? dist <= maxDist : dist <= nearby);
+    };
+    const auto getTarget = [&]() -> entt::entity
+    {
+        const auto* slot = state.support
+                               ? args->ptrHandle->registryMapping->getEntity(
+                                     state.support->state.target)
+                               : nullptr;
+        return slot && slot->sectorId == args->sector->getId()
+                       && reg.all_of<ecs::Transform>(slot->entity)
+                   ? slot->entity
+                   : entt::entity(entt::null);
+    };
+    auto target = getTarget();
+    bool isComrade = false;
+    if (target != entt::null)
+    {
+        isComrade = support::isComrade(reg, args->entity, target);
+        if (!support::needsHelp(args, supplies, target, true)
+            || !isAllowed(state.support->state.target,
+                          reg.get<ecs::Transform>(target).pos,
+                          isComrade))
+        {
+            target = entt::null;
+        }
+    }
+    if (target == entt::null || !isComrade)
+    {
+        // Others only as long as no comrade needs it
+        const auto next = support::find(
+            args,
+            supplies,
+            [&](const ecs::EntityId& id, const vec2& pos, bool comrade)
+            {
+                return (comrade || target == entt::null)
+                       && isAllowed(id, pos, comrade);
+            });
+        if (next != ecs::EntityId::Invalid())
+        {
+            state.support = Support{};
+            state.support->state.start(next);
+            target = getTarget();
+        }
+    }
+    if (target == entt::null)
+    {
+        state.support.reset();
+        return Helps::No;
+    }
+    auto& current = state.support->state;
+    const float way =
+        std::max(0.0f, support::calcGap(args, target) - 0.9f * *range);
+    if (way <= 0.0f)
+    {
+        support::help(args, hull, current.target);
+    }
+    // Others can be in the line of fire, then the slot does not help
+    current.updateProgress(support::readLevel(args, target), 0.0f);
+    state.support->leave =
+        !hold
+        && (state.support->leave || !superior || way > 0.0f
+            || !current.watchdog.update(
+                current.progress, args->ptrHandle->simTime, kSlotTimeout));
+    if (!state.support->leave)
+    {
+        return Helps::FromSlot;
+    }
+    args->sector->getRegistry()
+        ->getRegistry()
+        ->get<ecs::MoveCtrl>(args->entity)
+        .startFollow(current.target, support::calcDist(args, target, *range));
+    return Helps::Outside;
 }
 
 TaskFunResult Escort::avenge(TaskFunArgs* args)

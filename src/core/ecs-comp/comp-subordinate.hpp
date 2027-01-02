@@ -19,8 +19,7 @@ enum class Occupation : uint8_t
     SectorPatrol,
     Hunt,            // attacks all enemies in the sector
     SectorSalvage,   // salvages wrecks in the sector
-    SectorRepair,    // repairs ships in the sector, comrades first
-    SectorResupply,  // as SectorRepair, delivers fuel
+    SectorResupply,  // delivers fuel, comrades first
 };
 
 /** Reaction of an escort to enemies, it always shoots at the ones in range */

@@ -179,13 +179,18 @@ const uint16_t SEL_CMD_MINE = 0x002D;            // as SEL_CMD_ATTACK
 const uint16_t SEL_CMD_COLLECT_FILTER = 0x002E;  // ship, ecs::CollectFilter
 const uint16_t SEL_CMD_SALVAGE = 0x0030;         // as SEL_CMD_ATTACK
 const uint16_t SEL_CMD_COMBAT = 0x002F;          // ship, ecs::Combat
-const uint16_t SEL_CMD_REPAIR = 0x0031;          // as SEL_CMD_ATTACK
 const uint16_t SEL_CMD_RESUPPLY = 0x0032;        // as SEL_CMD_ATTACK
+// ship, def::DroneType, def::DroneBehaviour
+const uint16_t SEL_CMD_DRONES = 0x0033;
 
 
 const uint16_t SEND_DATA_PROJ = 0x1000;
 const uint16_t SEND_DATA_ITEM = 0x1001;
 const uint16_t SEND_DATA_BEAM = 0x1002;
+const uint16_t SEND_DATA_DRONE = 0x1003;
+// Flags of SEND_DATA_DRONE, see opool::Drone
+const uint8_t DRONE_FLAG_BELOW = 0x01;
+const uint8_t DRONE_FLAG_WELDS = 0x02;
 
 // see debug-draw.hpp
 const uint16_t DBG_SUBSCRIBE = 0x4000;

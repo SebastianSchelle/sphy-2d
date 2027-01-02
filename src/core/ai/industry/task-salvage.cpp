@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <comp-phy.hpp>
 #include <comp-struct.hpp>
+#include <drone-orders.hpp>
 #include <limits>
 #include <mod-manager.hpp>
 #include <sector.hpp>
@@ -33,7 +34,8 @@ static bool canSalvage(TaskFunArgs* args, const ecs::Hull& hull)
 {
     // Depends on the turret groups
     const auto range = getTurretRange(args, hull, TurretUse::Salvage);
-    return range && range->min > 0.0f;
+    return (range && range->min > 0.0f)
+           || canUseDrones(args, def::DroneType::Salvage);
 }
 
 static float calcStopDist(TaskFunArgs* args, entt::entity wreck)
@@ -113,6 +115,7 @@ TaskFunResult SectorSalvage::function(TaskFunArgs* args)
     // Also looks at the wreck, for turrets which only reach the front
     moveCtrl->startFollow(state.wreck, stopDist);
     orderTurretsSalvage(args, *hull, state.wreck, 3 * DEFAULT_INTERVAL);
+    orderDrones(args, state.wreck, 3 * DEFAULT_INTERVAL);
     return TaskFunResult::Continue;
 }
 
@@ -198,6 +201,7 @@ TaskFunResult Salvage::function(TaskFunArgs* args)
     const float stopDist = calcStopDist(args, slot->entity);
     moveCtrl->startFollow(config.wreck, stopDist);
     orderTurretsSalvage(args, *hull, config.wreck, 3 * DEFAULT_INTERVAL);
+    orderDrones(args, config.wreck, 3 * DEFAULT_INTERVAL);
     const float way =
         std::max(0.0f, glm::distance(target->pos, transform->pos) - stopDist);
     state.progress.value = -wreck->hp - way;

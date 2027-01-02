@@ -1,4 +1,5 @@
 #include "engine.hpp"
+#include <hangar-tool.hpp>
 #include <objb-general.hpp>
 #include <objb-recipes.hpp>
 #include <objb-ship.hpp>
@@ -6,6 +7,7 @@
 #include <sector.hpp>
 #include <subordinates.hpp>
 #include <sys-specsys.hpp>
+#include <turret-groups.hpp>
 #include <turret-tool.hpp>
 
 namespace sphys
@@ -94,7 +96,6 @@ bool Engine::hasRole(const gobj::ShipRecipe& recipe, RandomShipSetup::Role role)
 {
     using Role = RandomShipSetup::Role;
     int weapons = 0;
-    int repair = 0;
     int others = 0;
     for (const auto& slot : recipe.modSlot)
     {
@@ -107,13 +108,10 @@ bool Engine::hasRole(const gobj::ShipRecipe& recipe, RandomShipSetup::Role role)
         const auto* turret = std::get_if<gobj::mdata::Turret>(&module->data);
         const bool isWeapon = turret
                               && !mod::isMiningTurret(modManager, *turret)
-                              && !mod::isSalvageTurret(modManager, *turret)
-                              && !mod::isRepairTurret(modManager, *turret);
+                              && !mod::isSalvageTurret(modManager, *turret);
         ++(isWeapon ? weapons : others);
-        repair += turret && mod::isRepairTurret(modManager, *turret);
     }
-    return role == Role::Any || (role == Role::Combat && weapons > others)
-           || (role == Role::Repair && repair > 0);
+    return role == Role::Any || (role == Role::Combat && weapons > others);
 }
 
 gobj::ShipRecipeHandle Engine::pickRecipe(const ShipSetup& ship,
@@ -333,6 +331,11 @@ ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship,
         objb::ShipHull::setFuel(ptrHandle, reg, slot->entity, *ship.fuel);
     }
 
+    if (ship.drones)
+    {
+        setDrones(*reg, slot->entity, ship);
+    }
+
     addRandomCargo(entityId, *sector, (int)ship.randomCargo);
     if (auto* storage = reg->try_get<ecs::Storage>(slot->entity))
     {
@@ -409,9 +412,6 @@ ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship,
         case Task::SectorSalvage:
             setDefaultTask(sector, entityId, ai::taskdata::SectorSalvage{});
             break;
-        case Task::SectorRepair:
-            setDefaultTask(sector, entityId, ai::taskdata::SectorRepair{});
-            break;
         case Task::SectorResupply:
             setDefaultTask(sector, entityId, ai::taskdata::SectorResupply{});
             break;
@@ -454,6 +454,16 @@ ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship,
             // Only turrets have an own task
             setDefaultTask(sector, module.entityId, task);
         }
+        if (ship.turrets == ShipSetup::Turrets::Off && !ship.player)
+        {
+            // Else they still shoot at drones
+            ai::turretgroups::configure(
+                ptrHandle,
+                sector,
+                slot->entity,
+                0,
+                ecs::TurretGroup{.behaviour = ecs::TurretBehaviour::Hold});
+        }
     }
 
     if (!ship.subordinates.empty())
@@ -461,6 +471,37 @@ ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship,
         spawnSubordinates(ship, recipe, entityId, coords, rot, vel, faction);
     }
     return entityId;
+}
+
+void Engine::setDrones(entt::registry& reg,
+                       entt::entity entity,
+                       const ShipSetup& ship)
+{
+    auto* hangar = reg.try_get<ecs::Hangar>(entity);
+    if (hangar)
+    {
+        hangar->stock.clear();
+        hangar->charging.clear();
+    }
+    for (const auto& [name, quantity] : *ship.drones)
+    {
+        const auto handle = modManager.getDroneLib().getHandle(name);
+        if (!handle.isValid())
+        {
+            LG_E("World setup: drone {} not found", name);
+            continue;
+        }
+        const uint32_t added =
+            hangar ? mod::addDrones(modManager, *hangar, handle, quantity) : 0;
+        if (added < quantity)
+        {
+            LG_W("World setup: only {} of {} {} fit into {}",
+                 added,
+                 quantity,
+                 name,
+                 ship.recipe);
+        }
+    }
 }
 
 void Engine::spawnSetupAsteroid(const AsteroidSetup& asteroid, uint32_t idx)

@@ -135,6 +135,26 @@ struct BeamVertex
     static bgfx::VertexLayout ms_decl;
 };
 
+struct WeldVertex
+{
+    float x, y;  // world
+    uint32_t rgba;
+    float localX, localY;  // relative to the contact, +y: away from the hull
+    float seed;            // each one has other sparks
+    float extent;          // half size of the drawn area
+
+    static void init()
+    {
+        ms_decl.begin()
+            .add(bgfx::Attrib::Position, 2, bgfx::AttribType::Float)
+            .add(bgfx::Attrib::Color0, 4, bgfx::AttribType::Uint8, true)
+            .add(bgfx::Attrib::TexCoord0, 4, bgfx::AttribType::Float)
+            .end();
+    };
+
+    static bgfx::VertexLayout ms_decl;
+};
+
 /** Lengths are in pixels at display scale 1, see shader/selection */
 struct SelectionVertex
 {

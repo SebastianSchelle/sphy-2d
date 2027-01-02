@@ -4,6 +4,7 @@
 #include <comp-struct.hpp>
 #include <comp-subordinate.hpp>
 #include <comp-tag.hpp>
+#include <hangar-tool.hpp>
 #include <lib-asteroid.hpp>
 #include <protocol.hpp>
 #include <unordered_set>
@@ -130,6 +131,46 @@ void ShipPanel::setCombat(const ecs::Combat& combat)
     mcomp.execute(sendQueue);
 }
 
+void ShipPanel::setDroneBehaviour(def::DroneType type,
+                                  def::DroneBehaviour behaviour)
+{
+    prot::MsgComposer mcomp(net::SendType::TCP, nullptr);
+    mcomp.startCommand(prot::cmd::SEL_CMD_DRONES, 0);
+    mcomp.ser->object(ship);
+    mcomp.ser->value1b((uint8_t)type);
+    mcomp.ser->value1b((uint8_t)behaviour);
+    mcomp.execute(sendQueue);
+}
+
+vector<ui::ShipDroneValues>
+ShipPanel::describeDrones(mod::ModManager& modManager,
+                          const ecs::Hangar& hangar)
+{
+    vector<ui::ShipDroneValues> result;
+    auto& drones = modManager.getDroneLib();
+    for (const auto& handle : drones.getHandles())
+    {
+        const auto* data = drones.getItem(handle);
+        const int docked = (int)hangar.countDocked(handle.toGenericHandle());
+        const int active = (int)hangar.countActive(handle.toGenericHandle());
+        if (data && docked + active > 0)
+        {
+            result.push_back({.name = data->name,
+                              .type = data->type,
+                              .active = active,
+                              .docked = docked,
+                              .charging = (int)hangar.countCharging(
+                                  handle.toGenericHandle()),
+                              .volume = data->volume});
+        }
+    }
+    std::ranges::sort(result,
+                      {},
+                      [](const ui::ShipDroneValues& entry)
+                      { return std::tie(entry.type, entry.name); });
+    return result;
+}
+
 vector<ui::ShipCollectItem>
 ShipPanel::getCollectItems(mod::ModManager& modManager)
 {
@@ -162,12 +203,16 @@ ShipPanel::getTaskValues(mod::ModManager& modManager)
     }
     ui::DmShipTask::Values values{.shipName = getEntityName(modManager, ship),
                                   .settings = details->defaultSettings};
-    values.canMine = objectinfo::hasTurret(
-        clientRegistry, modManager, ship, def::DamageType::Mining);
-    values.canSalvage = objectinfo::hasTurret(
-        clientRegistry, modManager, ship, def::DamageType::Salvage);
-    values.canRepair = objectinfo::hasTurret(
-        clientRegistry, modManager, ship, def::DamageType::Repair);
+    values.canMine =
+        objectinfo::hasTurret(
+            clientRegistry, modManager, ship, def::DamageType::Mining)
+        || objectinfo::hasDrones(
+            clientRegistry, modManager, ship, def::DroneType::Mining);
+    values.canSalvage =
+        objectinfo::hasTurret(
+            clientRegistry, modManager, ship, def::DamageType::Salvage)
+        || objectinfo::hasDrones(
+            clientRegistry, modManager, ship, def::DroneType::Salvage);
     values.canResupply = objectinfo::canResupply(clientRegistry, ship);
     std::unordered_set<string> ores;  // values of the options
     auto& asteroids = modManager.getAsteroidLib();
@@ -377,6 +422,14 @@ ui::ShipInfoValues ShipPanel::describe(mod::ModManager& modManager,
                            .icon = "eject.png",
                            .disabled = !isOwn}});
         }
+    }
+
+    if (const auto* hangar = reg.try_get<ecs::Hangar>(entity))
+    {
+        values.drones = describeDrones(modManager, *hangar);
+        values.droneBehaviour = hangar->behaviour;
+        values.canDrone = isOwn;
+        values.hangarCapacity = hangar->capacity;
     }
 
     if (details)

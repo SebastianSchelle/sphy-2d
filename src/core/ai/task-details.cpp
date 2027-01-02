@@ -104,14 +104,6 @@ struct TaskDescriber
     {
         return {.kind = TaskKind::Salvage, .target = task.config.wreck};
     }
-    Task operator()(const taskdata::SectorRepair& task)
-    {
-        return {.kind = TaskKind::SectorRepair, .target = task.state.target};
-    }
-    Task operator()(const taskdata::Repair& task)
-    {
-        return {.kind = TaskKind::Repair, .target = task.config.target};
-    }
     Task operator()(const taskdata::SectorResupply& task)
     {
         return {.kind = TaskKind::SectorResupply, .target = task.state.target};
@@ -226,8 +218,6 @@ makeDefaultTask(const shipdetails::TaskSettings& settings,
             return taskdata::SectorMine{.config = {.area = area, .item = item}};
         case TaskKind::SectorSalvage:
             return taskdata::SectorSalvage{.config = {.area = area}};
-        case TaskKind::SectorRepair:
-            return taskdata::SectorRepair{.config = {.area = area}};
         case TaskKind::SectorResupply:
             return taskdata::SectorResupply{
                 .config = {.area = area, .supplies = {.fuel = settings.fuel}}};

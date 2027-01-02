@@ -49,6 +49,7 @@ spawn:
       rot: 90
       turrets: off
       cargo: {Iron Ore: 100}
+      drones: {Mining Drone: 4}
     - recipe: War Mosquito
       sector: [1, 0]
       task: patrol
@@ -71,6 +72,11 @@ spawn:
     ASSERT_EQ(player.cargo.size(), 1);
     EXPECT_EQ(player.cargo[0].first, "Iron Ore");
     EXPECT_EQ(player.cargo[0].second, 100);
+    ASSERT_TRUE(player.drones);
+    ASSERT_EQ(player.drones->size(), 1);
+    EXPECT_EQ(player.drones->front().first, "Mining Drone");
+    EXPECT_EQ(player.drones->front().second, 4);
+    EXPECT_FALSE(setup.ships[1].drones);
 
     const auto& patrol = setup.ships[1];
     EXPECT_EQ(patrol.task, ShipSetup::Task::Patrol);
@@ -179,10 +185,8 @@ TEST(WorldSetup, SectorTasks)
     EXPECT_EQ(setup.ships[0].task, ShipSetup::Task::SectorMine);
     EXPECT_EQ(setup.ships[1].task, ShipSetup::Task::SectorCollect);
     EXPECT_EQ(setup.ships[2].task, ShipSetup::Task::SectorSalvage);
-    const auto support = parse(
-        "{spawn: {ships: [{task: sector-repair}, {task: sector-resupply}]}}");
-    EXPECT_EQ(support.ships[0].task, ShipSetup::Task::SectorRepair);
-    EXPECT_EQ(support.ships[1].task, ShipSetup::Task::SectorResupply);
+    const auto support = parse("{spawn: {ships: [{task: sector-resupply}]}}");
+    EXPECT_EQ(support.ships[0].task, ShipSetup::Task::SectorResupply);
 }
 
 TEST(WorldSetup, Wrecks)

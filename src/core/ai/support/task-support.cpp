@@ -8,11 +8,9 @@
 namespace ai
 {
 
-using support::Job;
-using support::Kind;
+using support::Supplies;
 
 constexpr uint32_t kInterval = 30;
-constexpr uint32_t kOrderFrames = 3 * kInterval;
 
 void SupportState::start(const ecs::EntityId& newTarget)
 {
@@ -46,7 +44,7 @@ static const ecs::EntMapSlot* findLocal(TaskFunArgs* args,
 
 /** Flies to the target and helps as soon as it is in range */
 static void work(TaskFunArgs* args,
-                 const Job& job,
+                 const Supplies& supplies,
                  SupportState& state,
                  entt::entity target,
                  float range)
@@ -58,17 +56,13 @@ static void work(TaskFunArgs* args,
         std::max(0.0f, support::calcGap(args, target) - 0.9f * range);
     if (way <= 0.0f)
     {
-        support::help(args,
-                      reg->get<ecs::Hull>(args->entity),
-                      job,
-                      state.target,
-                      kOrderFrames);
+        support::help(args, reg->get<ecs::Hull>(args->entity), state.target);
     }
-    state.updateProgress(support::readLevel(args, job, target), way);
+    state.updateProgress(support::readLevel(args, target), way);
 }
 
 static TaskFunResult supportSector(TaskFunArgs* args,
-                                   const Job& job,
+                                   const Supplies& supplies,
                                    const taskdata::WorkArea& area,
                                    SupportState& state)
 {
@@ -81,7 +75,7 @@ static TaskFunResult supportSector(TaskFunArgs* args,
     {
         return TaskFunResult::EcsCompMissing;
     }
-    const auto range = support::getRange(args, *hull, job);
+    const auto range = support::getRange(args, *hull, supplies);
     if (!range)
     {
         moveCtrl->stop();
@@ -92,7 +86,7 @@ static TaskFunResult supportSector(TaskFunArgs* args,
     {
         return support::find(
             args,
-            job,
+            supplies,
             [&](const ecs::EntityId& id, const vec2& pos, bool isComrade)
             {
                 return id != state.skip
@@ -101,7 +95,7 @@ static TaskFunResult supportSector(TaskFunArgs* args,
             });
     };
     const auto* slot = findLocal(args, state.target);
-    if (!slot || !support::needsHelp(args, job, slot->entity, true))
+    if (!slot || !support::needsHelp(args, supplies, slot->entity, true))
     {
         state.start(search(false));
     }
@@ -121,7 +115,7 @@ static TaskFunResult supportSector(TaskFunArgs* args,
         SCHED_NEXT(kWaitInterval);
         return TaskFunResult::Continue;
     }
-    work(args, job, state, slot->entity, *range);
+    work(args, supplies, state, slot->entity, *range);
     const long timeout = args->ptrHandle->taskTimeout;
     if (timeout > 0
         && !state.watchdog.update(
@@ -136,7 +130,7 @@ static TaskFunResult supportSector(TaskFunArgs* args,
 }
 
 static TaskFunResult supportShip(TaskFunArgs* args,
-                                 const Job& job,
+                                 const Supplies& supplies,
                                  const ecs::EntityId& target,
                                  SupportState& state)
 {
@@ -155,7 +149,7 @@ static TaskFunResult supportShip(TaskFunArgs* args,
         SCHED_NEXT(1);
         return result;
     };
-    const auto range = support::getRange(args, *hull, job);
+    const auto range = support::getRange(args, *hull, supplies);
     if (!range)
     {
         return finish(TaskFunResult::Failed);
@@ -186,46 +180,25 @@ static TaskFunResult supportShip(TaskFunArgs* args,
         return TaskFunResult::Continue;
     }
     const auto* slot = findLocal(args, target);
-    if (!slot || !support::needsHelp(args, job, slot->entity, true))
+    if (!slot || !support::needsHelp(args, supplies, slot->entity, true))
     {
         return finish(TaskFunResult::Done);
     }
-    work(args, job, state, slot->entity, *range);
+    work(args, supplies, state, slot->entity, *range);
     return TaskFunResult::Continue;
 }
 
 namespace taskdata
 {
 
-TaskFunResult SectorRepair::function(TaskFunArgs* args)
-{
-    return supportSector(args, {.kind = Kind::Repair}, config.area, state);
-}
-
-TaskFunResult Repair::function(TaskFunArgs* args)
-{
-    return supportShip(args, {.kind = Kind::Repair}, config.target, state);
-}
-
-TaskProgress Repair::getProgress(TaskFunArgs*) const
-{
-    return state.progress;
-}
-
 TaskFunResult SectorResupply::function(TaskFunArgs* args)
 {
-    return supportSector(args,
-                         {.kind = Kind::Resupply, .supplies = config.supplies},
-                         config.area,
-                         state);
+    return supportSector(args, config.supplies, config.area, state);
 }
 
 TaskFunResult Resupply::function(TaskFunArgs* args)
 {
-    return supportShip(args,
-                       {.kind = Kind::Resupply, .supplies = config.supplies},
-                       config.target,
-                       state);
+    return supportShip(args, config.supplies, config.target, state);
 }
 
 TaskProgress Resupply::getProgress(TaskFunArgs*) const

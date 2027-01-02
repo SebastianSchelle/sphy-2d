@@ -22,11 +22,10 @@ struct TurretRange
 /** Turrets of some groups can not be used, see ecs::TurretBehaviour */
 enum class TurretUse : uint8_t
 {
-    Attack,   // without repair turrets
+    Attack,
     Weapon,   // as Attack, but without turrets which are tools
     Mine,     // without turrets for wrecks
     Salvage,  // only turrets which are made for it
-    Repair,   // only turrets which are made for it
 };
 
 /** Empty if the ship has no turrets for it */
@@ -58,12 +57,6 @@ void orderTurretsSalvage(TaskFunArgs* args,
                          const ecs::Hull& hull,
                          const ecs::EntityId& target,
                          uint32_t frames);
-
-/** As orderTurretsMine(), for friendly ships */
-void orderTurretsRepair(TaskFunArgs* args,
-                        const ecs::Hull& hull,
-                        const ecs::EntityId& target,
-                        uint32_t frames);
 
 }  // namespace ai
 

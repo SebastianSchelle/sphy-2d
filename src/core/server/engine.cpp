@@ -38,6 +38,7 @@
 #include <server.hpp>
 #include <sys-ai.hpp>
 #include <sys-collavoid.hpp>
+#include <sys-drone.hpp>
 #include <sys-lifetime.hpp>
 #include <sys-phy.hpp>
 #include <sys-safety.hpp>
@@ -179,8 +180,6 @@ Engine::Engine(const sphy::CmdLinOptionsServer& options,
     ptrHandle->shieldDelay =
         (long)(CFG_FLOAT(config, 8.0f, "engine", "shield", "recharge-delay")
                * 1000000.0f);
-    ptrHandle->repairRate =
-        CFG_FLOAT(config, 1.0f, "engine", "repair", "repair-rate");
     ptrHandle->supplyStack = (uint32_t)std::max(
         1.0f, CFG_FLOAT(config, 10.0f, "engine", "resupply", "stack-size"));
     ptrHandle->refuelBelow =
@@ -189,6 +188,8 @@ Engine::Engine(const sphy::CmdLinOptionsServer& options,
         CFG_FLOAT(config, 1.0f, "engine", "resupply", "refuel-to");
     ptrHandle->supplyReserve =
         CFG_FLOAT(config, 0.5f, "engine", "resupply", "reserve");
+    ptrHandle->droneRange =
+        std::max(0.0f, CFG_FLOAT(config, 400.0f, "engine", "drones", "range"));
     ptrHandle->taskTimeout =
         (long)(CFG_FLOAT(config, 60.0f, "engine", "ai", "task-timeout")
                * 1000000.0f);
@@ -241,6 +242,7 @@ void Engine::run()
     systems.registerSystem(ecs::sysAnchorFixed, i += 10);
     systems.registerSystem(ecs::sysAi, i += 10);
     systems.registerSystem(ecs::sysTurret, i += 10);
+    systems.registerSystem(ecs::sysDrone, i += 10);
     systems.registerSystem(ecs::sysProjPhysics, i += 10);
     systems.registerSystem(ecs::sysBeamPhysics, i += 10);
     systems.registerSystem(ecs::sysCollector, i += 10);
@@ -1012,7 +1014,6 @@ void Engine::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
         case prot::cmd::SEL_CMD_ATTACK:
         case prot::cmd::SEL_CMD_MINE:
         case prot::cmd::SEL_CMD_SALVAGE:
-        case prot::cmd::SEL_CMD_REPAIR:
         case prot::cmd::SEL_CMD_RESUPPLY:
         {
             if (sendType == net::SendType::TCP && (flags & CMD_FLAG_RESP) == 0)
@@ -1040,10 +1041,6 @@ void Engine::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
                 else if (cmd == prot::cmd::SEL_CMD_SALVAGE)
                 {
                     task = ai::taskdata::Salvage{.config = {.wreck = target}};
-                }
-                else if (cmd == prot::cmd::SEL_CMD_REPAIR)
-                {
-                    task = ai::taskdata::Repair{.config = {.target = target}};
                 }
                 else if (cmd == prot::cmd::SEL_CMD_RESUPPLY)
                 {
@@ -1203,6 +1200,30 @@ void Engine::parseCommand(bitsery::Deserializer<InputAdapter>& cmddes,
                         ->getRegistry()
                         ->emplace_or_replace<ecs::Combat>(ship, combat);
                     updateShipInfos();
+                }
+            }
+            break;
+        }
+        case prot::cmd::SEL_CMD_DRONES:
+        {
+            if (sendType == net::SendType::TCP && (flags & CMD_FLAG_RESP) == 0)
+            {
+                ecs::EntityId entityId;
+                uint8_t type = 0;
+                uint8_t behaviour = 0;
+                cmddes.object(entityId);
+                cmddes.value1b(type);
+                cmddes.value1b(behaviour);
+                entt::entity ship = entt::null;
+                auto* sector = findCommandedShip(clientInfo, entityId, ship);
+                auto* hangar = sector ? sector->getRegistry()
+                                            ->getRegistry()
+                                            ->try_get<ecs::Hangar>(ship)
+                                      : nullptr;
+                if (hangar && type < hangar->behaviour.size()
+                    && behaviour < (uint8_t)def::DroneBehaviour::Count)
+                {
+                    hangar->behaviour[type] = (def::DroneBehaviour)behaviour;
                 }
             }
             break;
@@ -1585,6 +1606,23 @@ static void writeBeam(const con::AABB& aabb,
     }
 }
 
+static void writeDrone(const con::AABB& aabb,
+                       bitsery::Serializer<OutputAdapter>& ser,
+                       const opool::Drone& drone,
+                       opool::DroneHandle handle)
+{
+    if (aabb.containsPoint(drone.transform.pos))
+    {
+        ser.object(handle.toGenericHandle());
+        ser.object(drone.transform);
+        uint8_t flags = drone.below ? prot::cmd::DRONE_FLAG_BELOW : 0;
+        flags |= drone.contactTime > 0.0f ? prot::cmd::DRONE_FLAG_WELDS : 0;
+        ser.value1b(flags);
+        ser.object(drone.type.toGenericHandle());
+        ser.object(drone.race.toGenericHandle());
+    }
+}
+
 void Engine::clientUpdRealtimeChangedOpoolObjs(def::ClientInfo* clientInfo,
                                                long frametime)
 {
@@ -1617,6 +1655,15 @@ void Engine::clientUpdRealtimeChangedOpoolObjs(def::ClientInfo* clientInfo,
                 6 + 16,
                 [&aabb](auto& ser, const auto& proj, auto handle)
                 { writeProjectile(aabb, ser, proj, handle); });
+            sendOpoolChanges<opool::Drone>(
+                clientInfo,
+                sector,
+                sector->dronePool,
+                frametime,
+                prot::cmd::SEND_DATA_DRONE,
+                6 + 17,
+                [&aabb](auto& ser, const auto& drone, auto handle)
+                { writeDrone(aabb, ser, drone, handle); });
         }
     }
 
@@ -1770,6 +1817,14 @@ void Engine::clientUpdRealtime(def::ClientInfo* clientInfo, long frametime)
                     6 + 16,
                     [aabb](auto& ser, const auto& proj, auto handle)
                     { writeProjectile(aabb, ser, proj, handle); });
+                sendOpoolData<opool::Drone>(
+                    clientInfo,
+                    sector,
+                    frametime,
+                    prot::cmd::SEND_DATA_DRONE,
+                    6 + 17,
+                    [aabb](auto& ser, const auto& drone, auto handle)
+                    { writeDrone(aabb, ser, drone, handle); });
 
                 prot::MsgComposer mcItem(net::SendType::UDP, udpEnd);
                 prot::MsgComposer mcEcs(net::SendType::UDP, udpEnd);

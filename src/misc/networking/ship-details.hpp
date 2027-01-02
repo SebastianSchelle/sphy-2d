@@ -42,8 +42,6 @@ enum class TaskKind : uint8_t
     Flee,
     SectorSalvage,
     Salvage,
-    SectorRepair,
-    Repair,
     SectorResupply,
     Resupply,
     Other,
@@ -58,7 +56,6 @@ constexpr std::array kDefaultTaskKinds = {
     TaskKind::SectorMine,
     TaskKind::SectorSalvage,
     TaskKind::SectorCollect,
-    TaskKind::SectorRepair,
     TaskKind::SectorResupply,
     TaskKind::Hunt,
 };
@@ -97,7 +94,6 @@ struct TaskSettings
                || kind == TaskKind::SectorMine
                || kind == TaskKind::SectorSalvage
                || kind == TaskKind::SectorCollect
-               || kind == TaskKind::SectorRepair
                || kind == TaskKind::SectorResupply;
     }
     static bool hasPosError(TaskKind kind)

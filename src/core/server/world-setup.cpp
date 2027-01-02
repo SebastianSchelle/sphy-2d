@@ -172,10 +172,6 @@ ShipSetup::Task readTask(const YAML::Node& node)
     {
         return ShipSetup::Task::SectorSalvage;
     }
-    if (task == "sector-repair")
-    {
-        return ShipSetup::Task::SectorRepair;
-    }
     if (task == "sector-resupply")
     {
         return ShipSetup::Task::SectorResupply;
@@ -260,6 +256,7 @@ ShipSetup readSubordinate(const YAML::Node& node)
                "shield",
                "fuel",
                "cargo",
+               "drones",
                "tactics",
                "subordinates"});
     ShipSetup ship = readShipData(node);
@@ -274,7 +271,6 @@ ShipSetup readSubordinate(const YAML::Node& node)
               {"idle", Occupation::Idle},
               {"sector-mine", Occupation::SectorMine},
               {"sector-salvage", Occupation::SectorSalvage},
-              {"sector-repair", Occupation::SectorRepair},
               {"sector-resupply", Occupation::SectorResupply},
               {"sector-collect", Occupation::SectorCollect},
               {"sector-patrol", Occupation::SectorPatrol},
@@ -337,6 +333,7 @@ ShipSetup readShip(const YAML::Node& node)
                "shield",
                "fuel",
                "cargo",
+               "drones",
                "tactics",
                "subordinates"},
               true);
@@ -357,8 +354,7 @@ ShipSetup readShipData(const YAML::Node& node)
              "role",
              ship.random.role,
              {{"any", RandomShipSetup::Role::Any},
-              {"combat", RandomShipSetup::Role::Combat},
-              {"repair", RandomShipSetup::Role::Repair}});
+              {"combat", RandomShipSetup::Role::Combat}});
     readVec(node, "length", ship.random.length);
     if (!(ship.random.length.x <= ship.random.length.y))
     {
@@ -460,6 +456,21 @@ ShipSetup readShipData(const YAML::Node& node)
             uint32_t quantity = 0;
             read(cargo, item.c_str(), quantity);
             ship.cargo.emplace_back(item, quantity);
+        }
+    }
+    if (const YAML::Node drones = node["drones"])
+    {
+        if (!drones.IsMap())
+        {
+            fail(drones, "expected a map of drones and quantities");
+        }
+        ship.drones.emplace();
+        for (const auto& entry : drones)
+        {
+            const string drone = entry.first.as<string>();
+            uint32_t quantity = 0;
+            read(drones, drone.c_str(), quantity);
+            ship.drones->emplace_back(drone, quantity);
         }
     }
     if (const YAML::Node subordinates = node["subordinates"])

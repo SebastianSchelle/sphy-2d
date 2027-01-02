@@ -48,7 +48,6 @@ taskdata::TaskData makeAutoTask(Turret::Mode mode)
                 .config = {.mode = mode, .configData = Turret::ConfigPlayer{}}};
         case Turret::Mode::Mine:
         case Turret::Mode::Salvage:
-        case Turret::Mode::Repair:
             return Turret{
                 .config = {.mode = mode, .configData = Turret::ConfigMine{}}};
         default:
@@ -73,10 +72,6 @@ taskdata::TaskData makeTask(const ecs::TurretGroup& group, Turret::Mode mode)
         case ecs::TurretBehaviour::Salvage:
             return Turret{
                 .config = {.mode = Turret::Mode::Salvage,
-                           .configData = Turret::ConfigMine{.range = range}}};
-        case ecs::TurretBehaviour::Repair:
-            return Turret{
-                .config = {.mode = Turret::Mode::Repair,
                            .configData = Turret::ConfigMine{.range = range}}};
         case ecs::TurretBehaviour::Hold:
             return taskdata::Idle{};
@@ -195,9 +190,8 @@ bool configure(ecs::PtrHandle* ptrHandle,
 Turret::Mode getDefaultMode(mod::ModManager& modManager,
                             const gobj::mdata::Turret& turret)
 {
-    return mod::isSalvageTurret(modManager, turret)  ? Turret::Mode::Salvage
-           : mod::isRepairTurret(modManager, turret) ? Turret::Mode::Repair
-                                                     : Turret::Mode::Mine;
+    return mod::isSalvageTurret(modManager, turret) ? Turret::Mode::Salvage
+                                                    : Turret::Mode::Mine;
 }
 
 void setAutoMode(ecs::PtrHandle* ptrHandle,

@@ -604,6 +604,28 @@ bool ModManager::loadGameLib(PtrHandles& ptrHandles,
                              moduleLib.addItem(key, module);
                              LG_I("Added module: {}", key);
                          });
+        foreachObjectDef(libs["drones"],
+                         [&](const std::string& objName, const YAML::Node& node)
+                         {
+                             const gobj::Drone drone = gobj::Drone::fromYaml(
+                                 node, texturesLib, beamLib);
+                             string key =
+                                 drone.name != "" ? drone.name : objName;
+                             droneLib.addItem(key, drone);
+                             LG_I("Added drone: {}", key);
+                         });
+        foreachObjectDef(
+            libs["drone-skins"],
+            [&](const std::string& raceName, const YAML::Node& node)
+            {
+                auto* race = raceLib.getItem(raceLib.getHandle(raceName));
+                if (!race)
+                {
+                    LG_E("Drone skins: race {} not found", raceName);
+                    return;
+                }
+                race->readDroneSkins(node, texturesLib);
+            });
         foreachObjectDef(libs["hull"],
                          [&](const std::string& objName, const YAML::Node& node)
                          {
@@ -644,7 +666,7 @@ bool ModManager::loadGameLib(PtrHandles& ptrHandles,
             [&](const std::string& objName, const YAML::Node& node)
             {
                 const gobj::ShipRecipe shipRecipe = gobj::ShipRecipe::fromYaml(
-                    node, hullLib, moduleLib, raceLib);
+                    node, hullLib, moduleLib, raceLib, droneLib);
                 string key = shipRecipe.name != "" ? shipRecipe.name : objName;
                 shipRecipeLib.addItem(key, shipRecipe);
                 LG_I("Added ship recipe: {}", key);

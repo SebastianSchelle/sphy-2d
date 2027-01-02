@@ -13,11 +13,13 @@
 #include <cmath>
 #include <comp-struct.hpp>
 #include <event-dispatcher.hpp>
+#include <hull-state.hpp>
 #include <item-burst.hpp>
 #include <lib-asteroid.hpp>
 #include <lib-collider.hpp>
 #include <mod-manager.hpp>
 #include <subordinates.hpp>
+#include <sys-drone.hpp>
 #include <sys-specsys.hpp>
 #include <target-tracker.hpp>
 #include <world.hpp>
@@ -249,6 +251,10 @@ makeWreck(PtrHandle* ptrHandle, const EntityId& entityId, bool isNew = true)
                       .maxHp = health,
                       .stacks = stacks,
                       .cargo = std::move(cargo)});
+            if (auto* hangar = reg.template try_get<Hangar>(entity))
+            {
+                destroyDrones(ptrHandle, *hangar);
+            }
             wreck::stripShip(reg, entity);
             if (!isNew)
             {
@@ -372,41 +378,6 @@ static inline void damageWreck(PtrHandle* ptrHandle,
     }
 }
 
-static inline void pushHullState(PtrHandle* ptrHandle,
-                                 world::Sector* sector,
-                                 const EntityId& entityId,
-                                 const Hull& hull)
-{
-    ptrHandle->events->push(
-        {.event = {.time = ptrHandle->simTime,
-                   .sectorId = sector->getId(),
-                   .data = event::HullState{.entity = entityId,
-                                            .hp = hull.hp,
-                                            .shield = hull.shield}}});
-}
-
-/** Only the hull, and only of friendly ships */
-static inline void repairShip(PtrHandle* ptrHandle,
-                              world::Sector* sector,
-                              const entt::entity ship,
-                              const ShipHit& hit)
-{
-    auto* reg = sector->getRegistry()->getRegistry();
-    auto* hull = reg->try_get<Hull>(ship);
-    const auto* entityId = reg->try_get<EntityId>(ship);
-    const auto* data = hull ? ptrHandle->modManager->getHullLib().getItem(
-                                  gobj::HullHandle(hull->hullHandle))
-                            : nullptr;
-    if (!data || !entityId || hull->hp <= 0.0f || hull->hp >= data->hullpoints
-        || !isFriendly(hit.faction, getFaction(*reg, ship)))
-    {
-        return;
-    }
-    hull->hp = std::min(data->hullpoints,
-                        hull->hp + hit.damage * ptrHandle->repairRate);
-    pushHullState(ptrHandle, sector, *entityId, *hull);
-}
-
 static inline void damageShip(PtrHandle* ptrHandle,
                               world::Sector* sector,
                               const entt::entity ship,
@@ -415,11 +386,6 @@ static inline void damageShip(PtrHandle* ptrHandle,
     auto reg = sector->getRegistry()->getRegistry();
     auto* hull = reg->try_get<Hull>(ship);
     const auto* entityId = reg->try_get<EntityId>(ship);
-    if (hit.type == def::DamageType::Repair)
-    {
-        repairShip(ptrHandle, sector, ship, hit);
-        return;
-    }
     // Several projectiles can hit in the same tick
     if (!hull || !entityId || hit.damage <= 0.0f)
     {
@@ -503,7 +469,7 @@ static inline void beamColliderAction(PtrHandle* ptrHandle,
         case CollisionLayer::Asteroid:
         {
             auto* asteroid = reg->try_get<Asteroid>(other);
-            if (!asteroid || beamData.damageType == def::DamageType::Repair)
+            if (!asteroid)
             {
                 return;
             }
@@ -618,11 +584,66 @@ static inline void setBeamHit(PtrHandle* ptrHandle,
     }
 }
 
+/** Destroyed drones are removed by sysDrone */
+static inline void damageDrone(PtrHandle* ptrHandle,
+                               opool::Drone& drone,
+                               float damage,
+                               def::DamageType type)
+{
+    drone.health -= damage * ptrHandle->damageFactors.at(type).hull;
+}
+
+/** Nearest drone in the line of a shot, nullptr if there is none */
+static inline opool::Drone* findHitDrone(PtrHandle* ptrHandle,
+                                         world::Sector* sector,
+                                         const vec2& start,
+                                         const vec2& way,
+                                         const GenericHandle& faction,
+                                         float& time)
+{
+    opool::Drone* result = nullptr;
+    const vec2 end = start + way;
+    sector->queryBroadphase(
+        con::AABB{.lower = glm::min(start, end), .upper = glm::max(start, end)},
+        [&](const world::BpUserData& data)
+        {
+            auto* drone =
+                data.type == world::BpUserType::Drone
+                    ? sector->dronePool.getObject(data.data.droneHandle)
+                    : nullptr;
+            const auto* lib =
+                drone
+                    ? ptrHandle->modManager->getDroneLib().getItem(drone->type)
+                    : nullptr;
+            float hitTime;
+            if (lib && drone->isHit(start, way, lib->radius, faction, hitTime)
+                && (!result || hitTime < time))
+            {
+                result = drone;
+                time = hitTime;
+            }
+        });
+    return result;
+}
+
+static inline bool hasDroneColliders(world::Sector* sector)
+{
+    bool result = false;
+    sector->dronePool.foreach (
+        [&result](opool::Drone& drone, opool::DroneHandle)
+        {
+            result |= drone.hasCollider();
+            return con::FreeVecForeachRet::OK;
+        });
+    return result;
+}
+
 void sysProjPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
 {
+    const bool hasDrones = hasDroneColliders(sector);
     sector->projectilePool.foreach (
-        [ptrHandle, dt, sector](opool::Projectile& projectile,
-                                opool::ProjectileHandle handle)
+        [ptrHandle, dt, sector, hasDrones](opool::Projectile& projectile,
+                                           opool::ProjectileHandle handle)
         {
             // MOVEMENT
             // Also in the last tick, as the final position is sent to clients
@@ -645,6 +666,38 @@ void sysProjPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
             }
 
             // COLLISION
+            // Drones are small, fast shots would fly through them
+            float hitTime;
+            const vec2 way = projectile.vel * dt;
+            if (auto* drone = hasDrones ? findHitDrone(ptrHandle,
+                                                       sector,
+                                                       trans.pos - way,
+                                                       way,
+                                                       projectile.faction,
+                                                       hitTime)
+                                        : nullptr)
+            {
+                trans.pos -= way * (1.0f - hitTime);
+                pushLocalEvent(ptrHandle,
+                               sector,
+                               trans.pos,
+                               ptrHandle->events->config.projectileHitRadius,
+                               event::ProjectileHit{
+                                   .handle = handle.toGenericHandle(),
+                                   .proj = projectile.proj.toGenericHandle(),
+                                   .pos = trans.pos,
+                                   .vel = projectile.vel,
+                                   .hitEntity = EntityId::Invalid()});
+                if (const auto* projData =
+                        ptrHandle->modManager->getProjectileLib().getItem(
+                            projectile.proj))
+                {
+                    damageDrone(
+                        ptrHandle, *drone, projData->dmg, projData->damageType);
+                }
+                return con::FreeVecForeachRet::DESTROY;
+            }
+
             auto slot =
                 ptrHandle->registryMapping->getEntity(projectile.collExcept);
             auto ret = con::FreeVecForeachRet::OK;
@@ -735,8 +788,10 @@ void sysBeamPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
             pushBeamStop(ptrHandle, sector, beam, handle);
         });
 
+    const bool hasDrones = hasDroneColliders(sector);
     sector->beamPool.foreach (
-        [ptrHandle, dt, sector](opool::Beam& beam, opool::BeamHandle handle)
+        [ptrHandle, dt, sector, hasDrones](opool::Beam& beam,
+                                           opool::BeamHandle handle)
         {
             auto reg = sector->getRegistry()->getRegistry();
             auto beamData =
@@ -829,7 +884,31 @@ void sysBeamPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                         }
                     }
                 });
-            if (hit.hitT != INFINITY)
+            float droneTime = 0.0f;  // part of the range
+            auto* drone = hasDrones ? findHitDrone(ptrHandle,
+                                                   sector,
+                                                   pos,
+                                                   pos2 - pos,
+                                                   beam.faction,
+                                                   droneTime)
+                                    : nullptr;
+            if (drone && droneTime * beamData->range < hit.hitT)
+            {
+                // Without events, these are only for entities
+                setBeamHit(ptrHandle,
+                           sector,
+                           beam,
+                           handle,
+                           lastHitPos,
+                           EntityId::Invalid(),
+                           {});
+                beam.point2 = pos + droneTime * (pos2 - pos);
+                damageDrone(ptrHandle,
+                            *drone,
+                            beamData->dps * dt,
+                            beamData->damageType);
+            }
+            else if (hit.hitT != INFINITY)
             {
                 beam.point2 = hit.hitPoint;
                 const auto& data = hit.data;

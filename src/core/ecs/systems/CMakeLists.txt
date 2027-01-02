@@ -4,6 +4,7 @@ target_sources(sphy_core_ecs_systems INTERFACE
     sys-ai.cpp
     sys-phy.cpp
     sys-turret.cpp
+    sys-drone.cpp
     sys-lifetime.cpp
     sys-shield.cpp
     sys-specsys.cpp

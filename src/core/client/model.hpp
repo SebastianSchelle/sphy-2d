@@ -272,6 +272,10 @@ class Model
     {
         shipPanel.setCombat(combat);
     }
+    void setDroneBehaviour(def::DroneType type, def::DroneBehaviour behaviour)
+    {
+        shipPanel.setDroneBehaviour(type, behaviour);
+    }
     void setCollectFilter(const ecs::CollectFilter& filter)
     {
         shipPanel.setCollectFilter(filter);
@@ -460,7 +464,8 @@ class Model
                            game_entity entity,
                            bool selected);
     /** Selected ships with turrets for this work, e.g. Mining */
-    vector<ecs::EntityId> findSelectedWith(def::DamageType type);
+    vector<ecs::EntityId> findSelectedWith(def::DamageType type,
+                                           def::DroneType drones);
     /** Selected ships of the same faction, except the target itself */
     vector<ecs::EntityId>
     findHelpers(const ecs::EntityId& target,
@@ -492,6 +497,8 @@ class Model
     //    const vector<RealtimeDrawBounds>& drawBounds);
     void drawRealtimeItems(gfx::RenderEngine& renderer,
                            const vector<RealtimeDrawBounds>& drawBounds);
+    void drawRealtimeDrones(gfx::RenderEngine& renderer,
+                            const vector<RealtimeDrawBounds>& bounds);
     void drawRealtimeProjectiles(gfx::RenderEngine& renderer,
                                  const vector<RealtimeDrawBounds>& drawBounds);
     void applyHullState(const event::HullState& state);
@@ -590,17 +597,17 @@ class Model
                      const GenericHandle texture,
                      float rot,
                      const vec2& size,
-                     const int8_t parentZ,
+                     const int16_t parentZ,
                      const glm::vec2& worldPos);
     void drawTextures(gfx::RenderEngine& renderer,
                       const ecs::Textures& textures,
                       float rot,
-                      const int8_t zIndex,
+                      const int16_t zIndex,
                       const glm::vec2& worldPos);
     void drawTextures(gfx::RenderEngine& renderer,
                       gobj::TexturesHandle texHandle,
                       float rot,
-                      const int8_t parentZ,
+                      const int16_t parentZ,
                       const glm::vec2& worldPos,
                       const ShipLook* shipLook = nullptr);
     /** Logos of the faction on the free spots of the hull */
@@ -612,7 +619,7 @@ class Model
                           const ShipLook& look);
     void drawModuleTextures(gfx::RenderEngine& renderer,
                             const ecs::Transform& parentTransform,
-                            const int8_t parentZ,
+                            const int16_t parentZ,
                             ecs::Hull& hull,
                             const glm::vec2& worldPos,
                             float damage,

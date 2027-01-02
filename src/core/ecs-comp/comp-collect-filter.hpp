@@ -19,7 +19,7 @@ struct CollectFilter
     static constexpr size_t kMaxBlocked = 1024;
 
     bool beam = true;
-    bool drones = true;             // there are no drones yet
+    bool drones = true;             // with freight drones
     vector<GenericHandle> blocked;  // types of items, new ones are collected
 
     bool accepts(const GenericHandle& item) const

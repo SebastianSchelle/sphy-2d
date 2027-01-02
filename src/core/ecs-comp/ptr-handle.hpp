@@ -118,12 +118,12 @@ struct PtrHandle
     DamageFactors damageFactors;
     float shieldRecharge = 0.0f;  // part of the shield per second, 0: never
     long shieldDelay = 0;         // after the last hit [us]
-    float repairRate = 1.0f;      // factor for the repair beams
     uint32_t supplyStack = 1;     // items which are pushed at once
     // Ships get fuel below and up to these parts of the tank in their hull
     float refuelBelow = 0.5f;
     float refuelTo = 1.0f;
     float supplyReserve = 0.5f;  // part of the own tank supply ships keep
+    float droneRange = 0.0f;     // drones work in this area around ships [m]
     long taskTimeout = 0;  // tasks without progress are removed [us], 0: never
     long simTime = 0;  // server time of the current tick [us]
     sphys::EventDispatcher* events = nullptr;

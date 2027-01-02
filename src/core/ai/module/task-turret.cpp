@@ -5,7 +5,6 @@
 #include <comp-turret.hpp>
 #include <mod-manager.hpp>
 #include <sector.hpp>
-#include <support.hpp>
 #include <sys-turret.hpp>
 #include <target-tracker.hpp>
 #include <turret-tool.hpp>
@@ -27,8 +26,6 @@ TaskFunResult Turret::function(TaskFunArgs* args)
         case Mode::Mine:
         case Mode::Salvage:
             return funMine(args);
-        case Mode::Repair:
-            return funRepair(args);
         case Mode::Attack:
             return funAttack(args);
         case Mode::AttackAll:
@@ -232,73 +229,6 @@ TaskFunResult Turret::funMine(TaskFunArgs* args)
     }
 }
 
-TaskFunResult Turret::funRepair(TaskFunArgs* args)
-{
-    constexpr uint32_t kInterval = 30;
-    const auto* settings = std::get_if<ConfigMine>(&config.configData);
-    if (isOrder() && !checkOrder(args, settings->endFrame))
-    {
-        SCHED_NEXT(1);
-        return TaskFunResult::Done;
-    }
-    auto* reg = args->sector->getRegistry()->getRegistry();
-    auto* turret = reg->try_get<ecs::Turret>(args->entity);
-    const auto* module = reg->try_get<ecs::Module>(args->entity);
-    const auto* parent =
-        module ? args->ptrHandle->registryMapping->getEntity(module->parent)
-               : nullptr;
-    SCHED_NEXT(kInterval);
-    if (!turret || !parent || parent->sectorId != args->sector->getId())
-    {
-        return TaskFunResult::Continue;  // the ship changes its sector
-    }
-    const auto faction = ecs::getFaction(*reg, parent->entity);
-    const auto score = [&](ScoreArgs& scoreArgs) -> float
-    {
-        const auto* hull = reg->try_get<ecs::Hull>(scoreArgs.tgt);
-        const auto* transform = reg->try_get<ecs::Transform>(scoreArgs.tgt);
-        const auto* data =
-            hull ? args->ptrHandle->modManager->getHullLib().getItem(
-                       gobj::HullHandle(hull->hullHandle))
-                 : nullptr;
-        if (!data || !transform || scoreArgs.tgt == parent->entity
-            || hull->hp <= 0.0f || hull->hp >= data->hullpoints
-            || !ecs::isFriendly(faction, ecs::getFaction(*reg, scoreArgs.tgt)))
-        {
-            return -1.0f;
-        }
-        const float dist = glm::distance(scoreArgs.trSelf.pos, transform->pos);
-        if (dist
-                - TargetTracker::readSize(
-                    args->sector, scoreArgs.tgt, args->ptrHandle)
-            > scoreArgs.maxRange)
-        {
-            return -1.0f;
-        }
-        if (settings && settings->preferred != ecs::EntityId::Invalid()
-            && reg->get<ecs::EntityId>(scoreArgs.tgt) == settings->preferred)
-        {
-            return 1e-9f;
-        }
-        // Comrades first, then the most damaged one
-        const bool comrade =
-            support::isComrade(*reg, parent->entity, scoreArgs.tgt);
-        return (comrade ? 0.0f : 10.0f) + 1e-3f + hull->hp / data->hullpoints;
-    };
-    BestTarget target;
-    if (findBestTarget(args, target, score, settings ? settings->range : 1.0f))
-    {
-        turret->aimMode = ecs::Turret::AimMode::Entity;
-        turret->aimData = ecs::Turret::EntityData{target.entityId};
-        turret->fireMode = ecs::Turret::FireMode::AutoAngle;
-    }
-    else
-    {
-        turret->switchOff();
-    }
-    return TaskFunResult::Continue;
-}
-
 TaskFunResult Turret::funAttack(TaskFunArgs* args)
 {
     constexpr uint32_t kInterval = 6;
@@ -369,11 +299,6 @@ TaskFunResult Turret::funAttackAll(TaskFunArgs* args)
     const auto* data =
         item ? std::get_if<gobj::mdata::Turret>(&item->data) : nullptr;
     const auto type = data ? mod::getDamageType(mods, *data) : std::nullopt;
-    if (type == def::DamageType::Repair)
-    {
-        turret->switchOff();
-        return TaskFunResult::Continue;
-    }
     const auto factor = args->ptrHandle->damageFactors.at(
         type.value_or(def::DamageType::Thermal));
     const auto score = [&](ScoreArgs& scoreArgs) -> float

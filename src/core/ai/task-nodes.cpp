@@ -91,14 +91,6 @@ struct NodeCollector
     {
         addTarget(Kind::Salvage, task.config.wreck);
     }
-    void operator()(const taskdata::SectorRepair& task)
-    {
-        addTarget(Kind::Repair, task.state.target);
-    }
-    void operator()(const taskdata::Repair& task)
-    {
-        addTarget(Kind::Repair, task.config.target);
-    }
     void operator()(const taskdata::SectorResupply& task)
     {
         addTarget(Kind::Resupply, task.state.target);
@@ -139,10 +131,7 @@ struct NodeCollector
         }
         if (task.state.support)
         {
-            addTarget(task.state.support->job.kind == support::Kind::Repair
-                          ? Kind::Repair
-                          : Kind::Resupply,
-                      task.state.support->state.target);
+            addTarget(Kind::Resupply, task.state.support->state.target);
         }
         addTarget(Kind::Escort, task.config.superior);
     }

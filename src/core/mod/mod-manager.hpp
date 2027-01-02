@@ -25,6 +25,7 @@ class UserInterface;
 #include <item-lib.hpp>
 #include <lib-asteroid.hpp>
 #include <lib-collider.hpp>
+#include <lib-drone.hpp>
 #include <lib-hull.hpp>
 #include <lib-item.hpp>
 #include <lib-modules.hpp>
@@ -245,6 +246,10 @@ class ModManager
     {
         return beamLib;
     }
+    con::ItemLib<gobj::Drone>& getDroneLib()
+    {
+        return droneLib;
+    }
     con::ItemLib<gobj::Race>& getRaceLib()
     {
         return raceLib;
@@ -348,6 +353,7 @@ class ModManager
     con::ItemLib<gobj::Item> itemLib;
     con::ItemLib<gobj::Asteroid> asteroidLib;
     con::ItemLib<gobj::Beam> beamLib;
+    con::ItemLib<gobj::Drone> droneLib;
     con::ItemLib<gobj::ShipRecipe> shipRecipeLib;
     con::ItemLib<gfx::AnimationData> animationLib;
     con::ItemLib<gobj::Sfx> sfxLib;

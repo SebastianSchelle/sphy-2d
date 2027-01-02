@@ -159,6 +159,67 @@ struct ItemClient
 };
 using ItemHandleClient = typename con::FreeVec<ItemClient>::Handle;
 
+struct DroneMixer
+{
+    static constexpr long MAX_EXTRAPOLATION = kPoolMaxExtrapolation;
+    vec2 pos;
+    float rot = 0.0f;
+    bool below = false;  // the ships
+    bool welds = false;  // its tool touches a hull
+
+    struct ExtraParam
+    {
+    };
+    DroneMixer
+    mix(const DroneMixer& other, float alpha, const ExtraParam& extra) const
+    {
+        return {.pos = glm::mix(pos, other.pos, alpha),
+                // The short way around the circle, without extrapolation
+                .rot =
+                    rot
+                    + std::min(alpha, 1.0f) * smath::angleError(other.rot, rot),
+                .below = alpha < 1.0f ? below : other.below,
+                .welds = alpha < 1.0f ? welds : other.welds};
+    }
+};
+
+struct DroneClient
+{
+    struct Params
+    {
+        ecs::Transform transform;
+        bool below;
+        bool welds = false;
+        gobj::DroneHandle type;
+        gobj::RaceHandle race = gobj::RaceHandle::Invalid();
+        long time;
+    };
+    InterpolData<DroneMixer, kPoolInterpolDepth> pos;
+    gobj::DroneHandle type = gobj::DroneHandle::Invalid();
+    gobj::RaceHandle race = gobj::RaceHandle::Invalid();  // of its ship
+    bool destroyed = false;
+
+    DroneClient() {}
+    DroneClient(const Params& p) : type(p.type), race(p.race)
+    {
+        update(p);
+    }
+    void update(const Params& p)
+    {
+        pos.addSample({p.transform.pos, p.transform.rot, p.below, p.welds},
+                      p.time);
+    }
+    long newestTime() const
+    {
+        return pos.newestTime();
+    }
+    const auto& history() const
+    {
+        return pos;
+    }
+};
+using DroneHandleClient = typename con::FreeVec<DroneClient>::Handle;
+
 
 }  // namespace opool
 

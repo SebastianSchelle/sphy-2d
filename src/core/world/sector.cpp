@@ -50,6 +50,9 @@ void Sector::init(def::SectorPos coord,
                 destroyBroadphaseProxyId(item.proxyId);
             }
         });
+    dronePool.setDestroyFunction(
+        [this](opool::Drone& drone, opool::DroneHandle handle)
+        { updateDroneCollider(handle, drone, 0.0f, false); });
 #endif
 }
 
@@ -131,6 +134,8 @@ void Sector::update(float dt, ecs::PtrHandle* ptrHandle)
     beamPool.clearNew();
     itemPool.clearDestroyed();
     itemPool.clearNew();
+    dronePool.clearDestroyed();
+    dronePool.clearNew();
     broadphaseQueryEntities.clear();
     ptrHandle->systems->runSystems(this, dt, ptrHandle);
     destroyMarkedEntities(ptrHandle);
@@ -283,6 +288,33 @@ void Sector::itemUpdateBroadphase(ecs::PtrHandle* ptrHandle,
         };
         moveAabbProxy(item.proxyId, newAabb);
     }
+}
+
+void Sector::updateDroneCollider(opool::DroneHandle handle,
+                                 opool::Drone& drone,
+                                 float radius,
+                                 bool active)
+{
+    if (!active)
+    {
+        if (drone.hasCollider())
+        {
+            destroyBroadphaseProxyId(drone.proxyId);
+            drone.proxyId = opool::Drone::INVALID_PROXY_ID;
+        }
+        return;
+    }
+    con::AABB aabb{.lower = drone.transform.pos - vec2(radius),
+                   .upper = drone.transform.pos + vec2(radius)};
+    if (drone.hasCollider())
+    {
+        moveAabbProxy(drone.proxyId, aabb);
+        return;
+    }
+    drone.proxyId = aabbTree.createProxy(
+        aabb,
+        BpUserData{.type = BpUserType::Drone,
+                   .data = BpUserDataUnion{.droneHandle = handle}});
 }
 
 void Sector::destroyBroadphaseProxy(ecs::Broadphase* broadphase)

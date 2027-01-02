@@ -4,6 +4,7 @@
 #include "comp-phy.hpp"
 #include "comp-storage.hpp"
 #include "comp-struct.hpp"
+#include "comp-turret-groups.hpp"
 #include "comp-turret.hpp"
 #include "entt/entity/fwd.hpp"
 #include "glm/geometric.hpp"
@@ -17,6 +18,7 @@
 #include <cmath>
 #include <engine.hpp>
 #include <event-dispatcher.hpp>
+#include <turret-tool.hpp>
 #define GLM_ENABLE_EXPERIMENTAL
 #include <glm/gtx/norm.hpp>
 
@@ -127,6 +129,46 @@ inline const CollectFilter* getParentFilter(ecs::PtrHandle* ptrHandle,
                : nullptr;
 }
 
+/** False if the storage of the ship for this kind of items is full */
+static bool hasStorageFor(ecs::PtrHandle* ptrHandle,
+                          world::Sector* sector,
+                          const ecs::EntityId& ship,
+                          const gobj::ItemHandle& item)
+{
+    const auto slot = ptrHandle->registryMapping->getEntity(ship);
+    const auto* storage =
+        slot && slot->sectorId == sector->getId()
+            ? sector->getRegistry()->getRegistry()->try_get<Storage>(
+                  slot->entity)
+            : nullptr;
+    const auto* data = ptrHandle->modManager->getItemLib().getItem(item);
+    return storage && data && storage->calcFittingQuantity(*data) > 0;
+}
+
+/** As calcTurretAimAngle(), for a position with a velocity */
+static float calcAimAngle(PtrHandle* ptrHandle,
+                          entt::registry* reg,
+                          const gobj::mdata::Turret& turretData,
+                          const Transform& trSelf,
+                          const EntityId& parent,
+                          const vec2& targetPos,
+                          const vec2& targetVel)
+{
+    const auto* projectile =
+        std::get_if<gobj::mdata::Turret::ProjectileData>(&turretData.data);
+    if (turretData.type != def::TurretType::Projectile || !projectile)
+    {
+        return aimToTarget(trSelf, targetPos);
+    }
+    const vec2 dir =
+        smath::calculateInterceptDirection(trSelf.pos,
+                                           targetPos,
+                                           getEntityVel(ptrHandle, reg, parent),
+                                           projectile->exitSpeed,
+                                           targetVel);
+    return atan2f(-dir.x, dir.y) - trSelf.rot;
+}
+
 std::optional<float> calcTurretAimAngle(PtrHandle* ptrHandle,
                                         entt::registry* reg,
                                         const gobj::mdata::Turret& turretData,
@@ -139,21 +181,14 @@ std::optional<float> calcTurretAimAngle(PtrHandle* ptrHandle,
     {
         return std::nullopt;
     }
-    if (turretData.type != def::TurretType::Projectile)
-    {
-        return aimToTarget(trSelf, trTgt->pos);
-    }
-    const auto& projectileData =
-        std::get<gobj::mdata::Turret::ProjectileData>(turretData.data);
     const auto* phyTgt = reg->try_get<PhysicsBody>(target);
-    const vec2 tgtVel = phyTgt ? phyTgt->vel : vec2(0.0f, 0.0f);
-    const vec2 dir =
-        smath::calculateInterceptDirection(trSelf.pos,
-                                           trTgt->pos,
-                                           getEntityVel(ptrHandle, reg, parent),
-                                           projectileData.exitSpeed,
-                                           tgtVel);
-    return atan2f(-dir.x, dir.y) - trSelf.rot;
+    return calcAimAngle(ptrHandle,
+                        reg,
+                        turretData,
+                        trSelf,
+                        parent,
+                        trTgt->pos,
+                        phyTgt ? phyTgt->vel : vec2(0.0f, 0.0f));
 }
 
 /** Time until a shot hits the collider, both keep their velocity */
@@ -196,58 +231,66 @@ static std::optional<float> calcShotHitTime(const entt::registry& reg,
     return time;
 }
 
-bool isLineOfFireFree(PtrHandle* ptrHandle,
-                      world::Sector* sector,
-                      const gobj::mdata::Turret& turretData,
-                      const Transform& trSelf,
-                      float angle,
-                      EntityId parent,
-                      entt::entity target)
+/** Way of a shot. Beams arrive at once: 1 m/s, so the time is the distance */
+struct Shot
 {
-    const auto& reg = *sector->getRegistry()->getRegistry();
-    const auto* trTarget = reg.try_get<Transform>(target);
-    if (!trTarget)
-    {
-        return false;
-    }
+    vec2 origin;
+    vec2 vel;
+    vec2 side;  // unit vector
+    bool isProjectile;
+};
+
+static Shot calcShot(PtrHandle* ptrHandle,
+                     world::Sector* sector,
+                     const gobj::mdata::Turret& turretData,
+                     const Transform& trSelf,
+                     float angle,
+                     const EntityId& parent)
+{
     const float rot = trSelf.rot + angle;
     const float s = sinf(rot);
     const float c = cosf(rot);
-    vec2 origin = trSelf.pos;
+    Shot shot{.origin = trSelf.pos,
+              .vel = smath::rotateVec2(vec2(0.0f, 1.0f), s, c),
+              .side = vec2(c, s),
+              .isProjectile = false};
     if (!turretData.barrelExits.empty())
     {
-        origin += smath::rotateVec2(turretData.barrelExits[0], s, c);
+        shot.origin += smath::rotateVec2(turretData.barrelExits[0], s, c);
     }
-    // Beams arrive at once: 1 m/s, so the time is the distance
-    vec2 shotVel = smath::rotateVec2(vec2(0.0f, 1.0f), s, c);
-    const auto* projectile =
-        std::get_if<gobj::mdata::Turret::ProjectileData>(&turretData.data);
-    if (projectile)
+    if (const auto* projectile =
+            std::get_if<gobj::mdata::Turret::ProjectileData>(&turretData.data))
     {
-        shotVel = shotVel * projectile->exitSpeed
-                  + getEntityVel(
-                      ptrHandle, sector->getRegistry()->getRegistry(), parent);
+        shot.isProjectile = true;
+        shot.vel = shot.vel * projectile->exitSpeed
+                   + getEntityVel(
+                       ptrHandle, sector->getRegistry()->getRegistry(), parent);
     }
-    const auto relativeVel = [&](entt::entity entity)
-    {
-        const auto* phy = reg.try_get<PhysicsBody>(entity);
-        return projectile && phy ? shotVel - phy->vel : shotVel;
-    };
+    return shot;
+}
 
-    // Until the target is hit, or up to its center if it is missed
-    const vec2 targetVel = relativeVel(target);
-    const float centerTime = glm::distance(origin, trTarget->pos)
-                             / std::max(glm::length(targetVel), 1e-3f);
-    const float maxTime =
-        calcShotHitTime(
-            reg, ptrHandle, origin, targetVel, target, centerTime * 1.5f)
-            .value_or(centerTime);
+static vec2
+calcRelativeVel(const entt::registry& reg, const Shot& shot, entt::entity other)
+{
+    const auto* phy = reg.try_get<PhysicsBody>(other);
+    return shot.isProjectile && phy ? shot.vel - phy->vel : shot.vel;
+}
 
+/** @param target  ignored, null if it is not an entity */
+static bool isShotFree(PtrHandle* ptrHandle,
+                       world::Sector* sector,
+                       const gobj::mdata::Turret& turretData,
+                       const Shot& shot,
+                       float maxTime,
+                       const EntityId& parent,
+                       entt::entity target)
+{
+    const auto& reg = *sector->getRegistry()->getRegistry();
     const auto parentSlot = ptrHandle->registryMapping->getEntity(parent);
-    con::AABB area{.lower = origin, .upper = origin};
-    area = area.sweep(shotVel, maxTime);
+    con::AABB area{.lower = shot.origin, .upper = shot.origin};
+    area = area.sweep(shot.vel, maxTime);
     area.fatten(kLineMargin);
-    if (projectile)
+    if (shot.isProjectile)
     {
         // Others may fly into the line until the projectile is there
         constexpr float maxOtherSpd = 50.0f;
@@ -273,13 +316,13 @@ bool isLineOfFireFree(PtrHandle* ptrHandle,
             const auto* collider = reg.try_get<Collider>(other);
             const bool isAsteroid =
                 collider && collider->colliderType == CollisionLayer::Asteroid;
-            const vec2 vel = relativeVel(other);
+            const vec2 vel = calcRelativeVel(reg, shot, other);
             for (const float offset : {0.0f, -kLineMargin, kLineMargin})
             {
                 isFree = isFree
                          && !calcShotHitTime(reg,
                                              ptrHandle,
-                                             origin + offset * vec2(c, s),
+                                             shot.origin + offset * shot.side,
                                              vel,
                                              other,
                                              maxTime);
@@ -290,6 +333,159 @@ bool isLineOfFireFree(PtrHandle* ptrHandle,
             }
         });
     return isFree;
+}
+
+bool isLineOfFireFree(PtrHandle* ptrHandle,
+                      world::Sector* sector,
+                      const gobj::mdata::Turret& turretData,
+                      const Transform& trSelf,
+                      float angle,
+                      EntityId parent,
+                      entt::entity target)
+{
+    const auto& reg = *sector->getRegistry()->getRegistry();
+    const auto* trTarget = reg.try_get<Transform>(target);
+    if (!trTarget)
+    {
+        return false;
+    }
+    const Shot shot =
+        calcShot(ptrHandle, sector, turretData, trSelf, angle, parent);
+    // Until the target is hit, or up to its center if it is missed
+    const vec2 targetVel = calcRelativeVel(reg, shot, target);
+    const float centerTime = glm::distance(shot.origin, trTarget->pos)
+                             / std::max(glm::length(targetVel), 1e-3f);
+    const float maxTime =
+        calcShotHitTime(
+            reg, ptrHandle, shot.origin, targetVel, target, centerTime * 1.5f)
+            .value_or(centerTime);
+    return isShotFree(
+        ptrHandle, sector, turretData, shot, maxTime, parent, target);
+}
+
+/** As isLineOfFireFree() */
+static bool isLineToDroneFree(PtrHandle* ptrHandle,
+                              world::Sector* sector,
+                              const gobj::mdata::Turret& turretData,
+                              const Transform& trSelf,
+                              float angle,
+                              const EntityId& parent,
+                              const opool::Drone& drone)
+{
+    const Shot shot =
+        calcShot(ptrHandle, sector, turretData, trSelf, angle, parent);
+    const vec2 vel = shot.isProjectile ? shot.vel - drone.vel : shot.vel;
+    return isShotFree(ptrHandle,
+                      sector,
+                      turretData,
+                      shot,
+                      glm::distance(shot.origin, drone.transform.pos)
+                          / std::max(glm::length(vel), 1e-3f),
+                      parent,
+                      entt::null);
+}
+
+/**
+ * Point defense shoots at drones first, all other weapons only if they do not
+ * fight against a ship. Not if the player aims, or if the group has other
+ * orders.
+ */
+static bool mayShootDrones(PtrHandle* ptrHandle,
+                           world::Sector* sector,
+                           const Turret& turret,
+                           const gobj::mdata::Turret& turretData,
+                           const EntityId& self,
+                           entt::entity parent)
+{
+    constexpr float kMinFactor = 0.25f;  // others are tools
+    const auto& reg = *sector->getRegistry()->getRegistry();
+    const auto* hull = reg.try_get<Hull>(parent);
+    const auto type = mod::getDamageType(*ptrHandle->modManager, turretData);
+    if (!hull || hull->hp <= 0.0f || turret.aimMode == Turret::AimMode::Player
+        || !type || ptrHandle->damageFactors.at(*type).hull < kMinFactor)
+    {
+        return false;
+    }
+    if (const auto* groups = reg.try_get<TurretGroups>(parent))
+    {
+        const auto it =
+            std::ranges::find(hull->modules, self, &ModuleRef::entityId);
+        const auto behaviour =
+            groups->getGroup(size_t(it - hull->modules.begin())).behaviour;
+        if (behaviour != TurretBehaviour::Auto
+            && behaviour != TurretBehaviour::Attack)
+        {
+            return false;
+        }
+    }
+    if (turretData.pointDefense || turret.aimMode != Turret::AimMode::Entity)
+    {
+        return true;
+    }
+    const auto* slot = ptrHandle->registryMapping->getEntity(
+        std::get<Turret::EntityData>(turret.aimData).entityId);
+    const auto* target = slot && slot->sectorId == sector->getId()
+                             ? reg.try_get<Hull>(slot->entity)
+                             : nullptr;
+    return !target || target->hp <= 0.0f;
+}
+
+/** Nearest enemy drone which can be hit, Invalid: none */
+static opool::DroneHandle findDrone(PtrHandle* ptrHandle,
+                                    world::Sector* sector,
+                                    const Turret& turret,
+                                    const gobj::mdata::Turret& turretData,
+                                    const Transform& trSelf,
+                                    const EntityId& parent)
+{
+    auto best = opool::DroneHandle::Invalid();
+    float bestDist = turretData.range;
+    const auto faction = getParentFaction(ptrHandle, sector, parent);
+    if (faction == GenericHandle::Invalid())
+    {
+        return best;
+    }
+    sector->queryBroadphase(
+        con::AABB{.lower = trSelf.pos - vec2(turretData.range),
+                  .upper = trSelf.pos + vec2(turretData.range)},
+        [&](const world::BpUserData& data)
+        {
+            const auto* drone =
+                data.type == world::BpUserType::Drone
+                    ? sector->dronePool.getObject(data.data.droneHandle)
+                    : nullptr;
+            if (!drone || drone->faction == faction
+                || drone->faction == GenericHandle::Invalid())
+            {
+                return;
+            }
+            const float dist = glm::distance(drone->transform.pos, trSelf.pos);
+            if (dist >= bestDist)
+            {
+                return;
+            }
+            const float angle =
+                calcAimAngle(ptrHandle,
+                             sector->getRegistry()->getRegistry(),
+                             turretData,
+                             trSelf,
+                             parent,
+                             drone->transform.pos,
+                             drone->vel);
+            if (smath::angleInLimits(angle, turret.minAngle, turret.maxAngle)
+                && isLineToDroneFree(ptrHandle,
+                                     sector,
+                                     turretData,
+                                     trSelf,
+                                     angle,
+                                     parent,
+                                     *drone))
+            {
+                bestDist = dist;
+                best = data.data.droneHandle;
+            }
+        });
+    return best;
 }
 
 /** False if it still has to turn, or if the limits prevent aiming */
@@ -306,15 +502,77 @@ static bool isReadyToFire(const Turret& turret)
     return !projectile || projectile->reloadTimer <= 0.0f;
 }
 
+/** @return true if the turret shoots at a drone instead of its target */
+static bool aimAtDrone(PtrHandle* ptrHandle,
+                       world::Sector* sector,
+                       Turret& turret,
+                       const gobj::mdata::Turret& turretData,
+                       const Transform& transform,
+                       const EntityId& self,
+                       const EntityId& parent,
+                       bool hasDrones,
+                       float dt)
+{
+    constexpr uint32_t kInterval = 15;  // [frames]
+    const bool hadDrone = turret.drone.isValid();
+    if ((ptrHandle->frameCnt + self.index) % kInterval == 0)
+    {
+        const auto* slot = ptrHandle->registryMapping->getEntity(parent);
+        turret.drone =
+            hasDrones && slot && slot->sectorId == sector->getId()
+                    && mayShootDrones(ptrHandle,
+                                      sector,
+                                      turret,
+                                      turretData,
+                                      self,
+                                      slot->entity)
+                ? findDrone(
+                      ptrHandle, sector, turret, turretData, transform, parent)
+                : opool::DroneHandle::Invalid();
+    }
+    const auto* drone = sector->dronePool.getObject(turret.drone);
+    if (!drone || !drone->hasCollider())
+    {
+        turret.drone = opool::DroneHandle::Invalid();
+        turret.isFiring = turret.isFiring && !hadDrone;
+        return false;
+    }
+    const float angle = calcAimAngle(ptrHandle,
+                                     sector->getRegistry()->getRegistry(),
+                                     turretData,
+                                     transform,
+                                     parent,
+                                     drone->transform.pos,
+                                     drone->vel);
+    turret.currentAngle = gotoAngle(turretData.rotSpeed, turret, angle, dt);
+    turret.isFiring = isAimed(turret, angle)
+                      && (!isReadyToFire(turret)
+                          || isLineToDroneFree(ptrHandle,
+                                               sector,
+                                               turretData,
+                                               transform,
+                                               turret.currentAngle,
+                                               parent,
+                                               *drone));
+    return true;
+}
+
 void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
 {
+    bool hasDrones = false;
+    sector->dronePool.foreach (
+        [&hasDrones](opool::Drone& drone, opool::DroneHandle)
+        {
+            hasDrones |= drone.hasCollider();
+            return con::FreeVecForeachRet::OK;
+        });
     auto* reg = sector->getRegistry()->getRegistry();
     reg->view<Turret, Module, Transform, SectorId>().each(
-        [ptrHandle, dt, reg, sector](auto entity,
-                                     auto& turret,
-                                     auto& module,
-                                     auto& transform,
-                                     auto& sectorId)
+        [ptrHandle, dt, reg, sector, hasDrones](auto entity,
+                                                auto& turret,
+                                                auto& module,
+                                                auto& transform,
+                                                auto& sectorId)
         {
             gobj::ModuleHandle moduleHandle = module.moduleHandle;
             gobj::Module* moduleItem =
@@ -325,8 +583,19 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                     std::get<gobj::mdata::Turret>(moduleItem->data);
                 // The player holds the trigger, but it may still have to turn
                 bool waitsForAim = false;
+                const auto* self = reg->template try_get<EntityId>(entity);
+                const bool atDrone = self
+                                     && aimAtDrone(ptrHandle,
+                                                   sector,
+                                                   turret,
+                                                   libTurretData,
+                                                   transform,
+                                                   *self,
+                                                   module.parent,
+                                                   hasDrones,
+                                                   dt);
                 // Turret rotation
-                switch (turret.aimMode)
+                switch (atDrone ? Turret::AimMode::None : turret.aimMode)
                 {
                     case Turret::AimMode::Angle:
                     {
@@ -413,7 +682,8 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                         {
                             ballisticData.reloadTimer -= dt;
                         }
-                        else if (turret.fireMode != Turret::FireMode::None
+                        else if ((atDrone
+                                  || turret.fireMode != Turret::FireMode::None)
                                  && turret.isFiring && !waitsForAim)
                         {
                             const gobj::Projectile* proj =
@@ -480,7 +750,8 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                             std::get<Turret::LaserData>(turret.data);
 
                         const bool fire =
-                            turret.fireMode != Turret::FireMode::None
+                            (atDrone
+                             || turret.fireMode != Turret::FireMode::None)
                             && turret.isFiring && !waitsForAim;
                         const bool wasFiring = laserState.charge.firing;
                         if (laserState.charge.update(
@@ -702,7 +973,9 @@ void sysCollectorImpl(world::Sector* sector,
                 if (item && item->claim.grabbedBy == module.parent
                     && (!filter
                         || (filter->beam
-                            && filter->accepts(item->item.toGenericHandle()))))
+                            && filter->accepts(item->item.toGenericHandle())))
+                    && hasStorageFor(
+                        ptrHandle, sector, module.parent, item->item))
                 {
                     gobj::ModuleHandle moduleHandle = module.moduleHandle;
                     gobj::Module* moduleItem =
@@ -743,6 +1016,10 @@ void sysCollectorImpl(world::Sector* sector,
                 }
                 else
                 {
+                    if (item && item->claim.grabbedBy == module.parent)
+                    {
+                        item->claim.grabbedUntil = 0;  // free for others
+                    }
                     sector->beamPool.destroyObject(collector.beamHandle);
                     collector.currTarget = GenericHandle32::Invalid();
                 }
@@ -818,7 +1095,11 @@ void sysCollectorImpl(world::Sector* sector,
                                         || filter->accepts(
                                             item->item.toGenericHandle()))
                                     && item->claim.canCollect(
-                                        module.parent, faction, now))
+                                        module.parent, faction, now)
+                                    && hasStorageFor(ptrHandle,
+                                                     sector,
+                                                     module.parent,
+                                                     item->item))
                                 {
                                     float dist2loc = glm::length2(
                                         item->transform.pos - transform.pos);

@@ -115,6 +115,14 @@ struct WreckState
     float health;  // 0..1, see ecs::Wreck
 };
 
+/** A drone was shot. Drones which dock create no event */
+struct DroneDestroyed
+{
+    GenericHandle type;  // drone library
+    vec2 pos;
+    vec2 vel;
+};
+
 /** The index is the type sent to the client, only append */
 using Data = std::variant<ProjectileHit,
                           BeamHitStart,
@@ -125,7 +133,8 @@ using Data = std::variant<ProjectileHit,
                           Collision,
                           HullState,
                           ShipWrecked,
-                          WreckState>;
+                          WreckState,
+                          DroneDestroyed>;
 
 struct Event
 {
@@ -213,6 +222,13 @@ EXT_DES(ShipWrecked, SER_EVENT_SHIP_WRECKED)
     S4b(o.health);
 EXT_SER(WreckState, SER_EVENT_WRECK_STATE)
 EXT_DES(WreckState, SER_EVENT_WRECK_STATE)
+
+#define SER_EVENT_DRONE_DESTROYED                                              \
+    SOBJ(o.type);                                                              \
+    SOBJ(o.pos);                                                               \
+    SOBJ(o.vel);
+EXT_SER(DroneDestroyed, SER_EVENT_DRONE_DESTROYED)
+EXT_DES(DroneDestroyed, SER_EVENT_DRONE_DESTROYED)
 
 template <typename S> void writeEvent(S& ser, const Event& ev)
 {
