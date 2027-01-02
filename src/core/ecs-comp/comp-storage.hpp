@@ -52,6 +52,10 @@ struct Storage
     uint32_t tryAddItem(const gobj::ItemHandle& itemHandle,
                         const gobj::Item& item,
                         uint32_t quantity);
+    /** @return the removed quantity */
+    uint32_t removeItem(const gobj::ItemHandle& itemHandle,
+                        const gobj::Item& item,
+                        uint32_t quantity);
 #endif
 };
 

@@ -68,6 +68,34 @@ static TaskProgress calcMoveProgress(TaskFunArgs* args,
     return {.step = step, .value = -(std::fabs(diff.x) + std::fabs(diff.y))};
 }
 
+vec2 WorkArea::getCenter(TaskFunArgs* args) const
+{
+    return (center.pos.toVec2() - args->sector->getCoords().toVec2())
+               * args->ptrHandle->world->getWorldShape().sectorSize
+           + center.sectorPos;
+}
+
+bool WorkArea::contains(TaskFunArgs* args, const vec2& pos) const
+{
+    return !isLimited() || glm::distance(getCenter(args), pos) <= radius;
+}
+
+void WorkArea::wait(TaskFunArgs* args) const
+{
+    auto* reg = args->sector->getRegistry()->getRegistry();
+    auto& moveCtrl = reg->get<ecs::MoveCtrl>(args->entity);
+    const auto* transform = reg->try_get<ecs::Transform>(args->entity);
+    if (!transform || contains(args, transform->pos))
+    {
+        moveCtrl.stop();
+        return;
+    }
+    applyMoveToTarget(&moveCtrl,
+                      {.spPos = center,
+                       .allowedPosError = std::min(100.0f, 0.5f * radius),
+                       .allowedRotError = 2.0f * M_PIf});
+}
+
 static MoveToTarget toTarget(const Waypoint& waypoint)
 {
     return {.spPos = waypoint.pos,
@@ -147,11 +175,10 @@ TaskFunResult SectorPatrol::function(TaskFunArgs* args)
         makeRandomPos(args);
         state.initialized = true;
     }
-    if (applyMoveToTarget(
-            moveCtrl,
-            {.spPos = {.pos = sectorId->coord, .sectorPos = state.randomPos},
-             .allowedPosError = config.allowedPosError,
-             .allowedRotError = config.allowedRotError}))
+    if (applyMoveToTarget(moveCtrl,
+                          {.spPos = state.randomPos,
+                           .allowedPosError = config.allowedPosError,
+                           .allowedRotError = config.allowedRotError}))
     {
         makeRandomPos(args);
     }
@@ -162,20 +189,31 @@ TaskFunResult SectorPatrol::function(TaskFunArgs* args)
 void SectorPatrol::makeRandomPos(TaskFunArgs* args)
 {
     auto& worldShape = args->ptrHandle->world->getWorldShape();
-    state.randomPos =
-        0.9f
-        * vec2(
-            (rand() % (int)worldShape.sectorSize) - worldShape.sectorSize / 2,
-            (rand() % (int)worldShape.sectorSize) - worldShape.sectorSize / 2);
     ++state.numTargets;
+    if (config.area.isLimited())
+    {
+        // Uniformly distributed in the circle
+        const float angle = float(rand() % 3600) / 1800.0f * M_PIf;
+        const float dist =
+            config.area.radius * std::sqrt(float(rand() % 1000) / 1000.0f);
+        const auto& center = config.area.center;
+        state.randomPos = args->ptrHandle->world->translateOOBCoords(
+            {.pos = center.pos,
+             .sectorPos = center.sectorPos
+                          + dist * vec2(std::cos(angle), std::sin(angle))});
+        return;
+    }
+    state.randomPos = {.pos = args->sector->getCoords(),
+                       .sectorPos = 0.9f
+                                    * vec2((rand() % (int)worldShape.sectorSize)
+                                               - worldShape.sectorSize / 2,
+                                           (rand() % (int)worldShape.sectorSize)
+                                               - worldShape.sectorSize / 2)};
 }
 
 TaskProgress SectorPatrol::getProgress(TaskFunArgs* args) const
 {
-    return calcMoveProgress(
-        args,
-        {.pos = args->sector->getCoords(), .sectorPos = state.randomPos},
-        state.numTargets);
+    return calcMoveProgress(args, state.randomPos, state.numTargets);
 }
 
 TaskProgress Patrol::getProgress(TaskFunArgs* args) const

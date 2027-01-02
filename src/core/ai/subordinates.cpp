@@ -104,6 +104,12 @@ taskdata::TaskData makeTask(const ecs::EntityId& superior,
             return taskdata::Escort{.config = {.superior = superior}};
         case ecs::Occupation::SectorMine:
             return taskdata::SectorMine{};
+        case ecs::Occupation::SectorSalvage:
+            return taskdata::SectorSalvage{};
+        case ecs::Occupation::SectorRepair:
+            return taskdata::SectorRepair{};
+        case ecs::Occupation::SectorResupply:
+            return taskdata::SectorResupply{};
         case ecs::Occupation::SectorCollect:
             return taskdata::SectorCollect{};
         case ecs::Occupation::SectorPatrol:

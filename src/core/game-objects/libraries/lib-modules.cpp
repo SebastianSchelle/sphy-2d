@@ -201,22 +201,10 @@ Turret Turret::fromYaml(const YAML::Node& node,
         static_cast<uint8_t>(std::min<size_t>(255, turret.barrelExits.size()));
     TRY_YAML_DICT(turret.rotSpeed, node["rot-speed"], turret.rotSpeed);
 
-    float minAngleDeg = -180.0f;
-    float maxAngleDeg = 180.0f;
-    TRY_YAML_DICT(minAngleDeg, node["min-angle"], minAngleDeg);
-    TRY_YAML_DICT(maxAngleDeg, node["max-angle"], maxAngleDeg);
-    if (minAngleDeg < -180.0f || minAngleDeg > 0.0f || maxAngleDeg < 0.0f
-        || maxAngleDeg > 180.0f)
-    {
-        LG_W("Turret angle limits [{}, {}] invalid, expected "
-             "-180 <= min-angle <= 0 <= max-angle <= 180; clamping",
-             minAngleDeg,
-             maxAngleDeg);
-        minAngleDeg = std::clamp(minAngleDeg, -180.0f, 0.0f);
-        maxAngleDeg = std::clamp(maxAngleDeg, 0.0f, 180.0f);
-    }
-    turret.minAngle = smath::degToRad(minAngleDeg);
-    turret.maxAngle = smath::degToRad(maxAngleDeg);
+    TRY_YAML_DICT(turret.offset, node["turret-offset"], turret.offset);
+    float rotDeg = 0.0f;
+    TRY_YAML_DICT(rotDeg, node["turret-rot"], rotDeg);
+    turret.rot = smath::degToRad(rotDeg);
 
     turret.muzzle = MuzzleFire::fromYaml(node["muzzle"]);
     turret.sfxFire = SfxRef::fromYaml(node, "sfx-fire", sfxLib);
@@ -323,11 +311,13 @@ Module Module::fromYaml(const YAML::Node& node,
                         con::ItemLib<gobj::Projectile>& projectileLib,
                         con::ItemLib<gobj::Missile>& missileLib,
                         con::ItemLib<gobj::Beam>& beamLib,
-                        const con::ItemLib<gobj::Sfx>& sfxLib)
+                        const con::ItemLib<gobj::Sfx>& sfxLib,
+                        const con::ItemLib<gobj::Race>& raceLib)
 {
     Module module;
     TRY_YAML_DICT(module.name, node["name"], "");
     TRY_YAML_DICT(module.description, node["description"], "");
+    module.race = readRace(node, raceLib);
     string texturesName = "";
     TRY_YAML_DICT(texturesName, node["textures"], "");
     if (texturesName != "")
@@ -339,6 +329,12 @@ Module Module::fromYaml(const YAML::Node& node,
     if (baseTextureName != "")
     {
         module.texturesBase = texturesLib.getHandle(baseTextureName);
+    }
+    string topTextureName = "";
+    TRY_YAML_DICT(topTextureName, node["top-texture"], "");
+    if (topTextureName != "")
+    {
+        module.texturesTop = texturesLib.getHandle(topTextureName);
     }
     string slotTypeStr = "";
     TRY_YAML_DICT(slotTypeStr, node["slot-type"], "");

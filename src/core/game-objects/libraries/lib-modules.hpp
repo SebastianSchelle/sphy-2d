@@ -1,15 +1,16 @@
 #ifndef LIB_MODULES_HPP
 #define LIB_MODULES_HPP
 
+#include <lib-item.hpp>
+#include <lib-projectile.hpp>
+#include <lib-race.hpp>
+#include <lib-sfx.hpp>
 #include <lib-textures.hpp>
 #include <magic_enum/magic_enum.hpp>
 #include <ship-def.hpp>
 #include <std-inc.hpp>
 #include <turret-def.hpp>
 #include <yaml-cpp/yaml.h>
-#include <lib-projectile.hpp>
-#include <lib-item.hpp>
-#include <lib-sfx.hpp>
 
 namespace gobj
 {
@@ -22,15 +23,15 @@ enum class ModuleSlotType : uint8_t
     ThrusterManeuverS_Common,
     ThrusterManeuverM_Common,
     ThrusterManeuverL_Common,
-    InternalS_Common,
-    InternalM_Common,
-    InternalL_Common,
-    RoofS_Common,
+    // 6..8 were internal slots, now see Hull::internalVolume. The numbers are
+    // part of savegames.
+    RoofS_Common = 9,
     RoofM_Common,
     RoofL_Common,
     BayS_Common,
     BayM_Common,
     BayL_Common,
+    BayXL_Common,
     NumSlotTypes
 };
 
@@ -42,15 +43,16 @@ constexpr int8_t
         -5,  // ThrusterManeuverS_Common
         -5,  // ThrusterManeuverM_Common
         -5,  // ThrusterManeuverL_Common
-        -5,  // InternalS_Common
-        -5,  // InternalM_Common
-        -5,  // InternalL_Common
+        0,   // not used
+        0,   // not used
+        0,   // not used
         5,   // RoofS_Common
         5,   // RoofM_Common
         5,   // RoofL_Common
         -5,  // BayS_Common
         -5,  // BayM_Common
         -5,  // BayL_Common
+        -5,  // BayXL_Common
 };
 
 inline bool moduleSlotTypeHasAngleLimits(ModuleSlotType type)
@@ -63,6 +65,7 @@ inline bool moduleSlotTypeHasAngleLimits(ModuleSlotType type)
         case ModuleSlotType::BayS_Common:
         case ModuleSlotType::BayM_Common:
         case ModuleSlotType::BayL_Common:
+        case ModuleSlotType::BayXL_Common:
             return true;
         default:
             return false;
@@ -74,9 +77,11 @@ struct ModuleSlot
     ModuleSlotType type;
     vec2 pos;
     float rot;
-    /** Allowed module yaw relative to slot forward (radians); roof/bay slots only. */
-    float minAngle = 0.0f;
-    float maxAngle = 0.0f;
+    /** Rotation limits of the turret [rad], roof and bay slots only. Relative
+     * to its rest direction: the front of a roof slot, the outer side of a bay.
+     * -pi <= minAngle <= 0 <= maxAngle <= pi */
+    float minAngle = -M_PIf;
+    float maxAngle = M_PIf;
 };
 
 enum class ModuleType : uint8_t
@@ -186,10 +191,11 @@ struct Turret
     uint8_t numBarrels = 1;
     vector<vec2> barrelExits;
     float rotSpeed = 1.0f;
-    // Rotation limits [rad] relative to the mount direction (0 = forward),
-    // -pi <= minAngle <= 0 <= maxAngle <= pi
-    float minAngle = -M_PIf;
-    float maxAngle = M_PIf;
+    // Where it sits on the module, for turrets in bays: position of the
+    // rotation center [m] and direction of the angle 0 [rad], in the space of
+    // the slot. `turret-offset` and `turret-rot` in YAML
+    vec2 offset = vec2(0.0f);
+    float rot = 0.0f;
     float range = 1.0f;
     // Sounds, all optional. Beams use on and off, all others fire. The
     // constant sound of a beam is defined in Beam.
@@ -213,21 +219,55 @@ struct Module
 {
     string name;
     string description;
+    RaceHandle race = RaceHandle::Invalid();
     ModuleSlotType slotType;
     TexturesHandle textures = TexturesHandle::Invalid();
+    // Do not rotate with a turret, both are optional. The lower one is drawn
+    // below the other textures, the upper one above them.
     TexturesHandle texturesBase = TexturesHandle::Invalid();
+    TexturesHandle texturesTop = TexturesHandle::Invalid();
     ModuleType type;
     float mass;
     mdata::Data data;
 
-    static Module fromYaml(
-        const YAML::Node& node,
-        const con::ItemLib<gobj::Textures>& texturesLib,
-        con::ItemLib<gobj::Projectile>& projectileLib,
-         con::ItemLib<gobj::Missile>& missileLib,
-        con::ItemLib<gobj::Beam>& beamLib,
-        const con::ItemLib<gobj::Sfx>& sfxLib);
+    /** Position and direction on the ship, also see mdata::Turret::offset */
+    struct Mount
+    {
+        vec2 pos;
+        float rot;
+    };
+    Mount calcMount(const ModuleSlot& slot) const;
+    /** Of the slot, for the textures which do not rotate */
+    Mount calcSlot(const Mount& mount) const;
+
+    static Module fromYaml(const YAML::Node& node,
+                           const con::ItemLib<gobj::Textures>& texturesLib,
+                           con::ItemLib<gobj::Projectile>& projectileLib,
+                           con::ItemLib<gobj::Missile>& missileLib,
+                           con::ItemLib<gobj::Beam>& beamLib,
+                           const con::ItemLib<gobj::Sfx>& sfxLib,
+                           const con::ItemLib<gobj::Race>& raceLib);
 };
+
+inline Module::Mount Module::calcMount(const ModuleSlot& slot) const
+{
+    const auto* turret = std::get_if<mdata::Turret>(&data);
+    return turret
+               ? Mount{slot.pos + smath::rotateVec2(turret->offset, slot.rot),
+                       slot.rot + turret->rot}
+               : Mount{slot.pos, slot.rot};
+}
+
+inline Module::Mount Module::calcSlot(const Mount& mount) const
+{
+    const auto* turret = std::get_if<mdata::Turret>(&data);
+    if (!turret)
+    {
+        return mount;
+    }
+    const float rot = mount.rot - turret->rot;
+    return {mount.pos - smath::rotateVec2(turret->offset, rot), rot};
+}
 
 using ModuleHandle = typename con::ItemLib<Module>::Handle;
 

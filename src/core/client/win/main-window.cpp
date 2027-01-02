@@ -345,6 +345,8 @@ bool MainWindow::createWindow()
     init.resolution.width = (uint32_t)wInfo.size.x;
     init.resolution.height = (uint32_t)wInfo.size.y;
     init.resolution.reset = BGFX_RESET_VSYNC;
+    // Instance data and transient geometry of a frame, default: 6 MB
+    init.limits.maxTransientVbSize = 16 << 20;
     if (!bgfx::init(init))
     {
         LG_E("bgfx initialization failed");
@@ -507,11 +509,13 @@ void MainWindow::renderUniverse(bool mouseOverUi)
     {
         model.clearHoveredEntity();
     }
+    updateTooltip(mouseOverUi);
     float zoom = renderEngine.getWorldZoom();
     smath::Rect viewportRect;
     renderEngine.getViewportRect(viewportRect);
     renderEngine.drawFullScreenTriangles(
         0, renderEngine.getShaderHandle("distantstars"));
+    renderEngine.drawDistantAsteroids();
     renderEngine.drawSpaceDust(false);
     // renderEngine.drawDebugCheckerboard(
     //     0, renderEngine.getShaderHandle("debuggrid"), 50.0f, 0.02f);
@@ -533,6 +537,25 @@ void MainWindow::renderUniverse(bool mouseOverUi)
     renderEngine.drawSpaceDust(true);
 }
 
+void MainWindow::updateTooltip(bool mouseOverUi)
+{
+    vector<string> lines;
+    if (model.getGameState() == ClientGameState::GameLoop
+        && !userInterface.isMenuOpen())
+    {
+        if (!mouseOverUi)
+        {
+            lines =
+                model.describeObjectsAt(renderEngine, mouseState.mouseCoords);
+        }
+        else if (auto text = userInterface.getHoveredTooltip(); !text.empty())
+        {
+            lines.push_back(std::move(text));
+        }
+    }
+    userInterface.setTooltip(vec2(mouseState.mousePos), std::move(lines));
+}
+
 void MainWindow::renderAtlasDebug(bool /*mouseOverUi*/)
 {
     renderEngine.drawFullScreenTriangles(
@@ -546,9 +569,7 @@ void MainWindow::renderModdingTools(bool mouseOverUi)
     const glm::vec2 world =
         renderEngine.screenToWorldPixel(mouseState.mousePos);
     const float zoom = renderEngine.getWorldZoom();
-    const bool shiftTextureAlign =
-        glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS
-        || glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+    const bool shiftTextureAlign = isShiftPressed();
 
     if (!mouseOverUi && mouseState.buttonPressed[0])
     {
@@ -582,6 +603,12 @@ void MainWindow::renderModdingTools(bool mouseOverUi)
     renderEngine.flushQueuedTexRects();
 }
 
+bool MainWindow::isShiftPressed() const
+{
+    return glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS
+           || glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+}
+
 void MainWindow::processMouseMap(float zoom)
 {
     // Mouse gestures which started on the ui (e.g. a click on a context menu
@@ -607,7 +634,8 @@ void MainWindow::processMouseMap(float zoom)
         }
         else if (mouseState.singleClick[0])
         {
-            model.clickEntityAtWorldPos(renderEngine, mouseState.mouseCoords);
+            model.clickEntityAtWorldPos(
+                renderEngine, mouseState.mouseCoords, isShiftPressed());
         }
     }
 
@@ -616,13 +644,12 @@ void MainWindow::processMouseMap(float zoom)
         const bool ctrlPressed =
             glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS
             || glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
-        const bool shiftPressed =
-            glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS
-            || glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
 
         if (mouseState.buttonPressed[1])
         {
             userInterface.interactHide();
+            // Shift may be released before the button
+            queueMoveCmd = isShiftPressed();
             // Ctrl forces a move command, even if an object is clicked
             interactTarget.reset();
             if (!ctrlPressed)
@@ -634,10 +661,13 @@ void MainWindow::processMouseMap(float zoom)
 
         if (!interactTarget)
         {
-            if (mouseState.buttons[1])
+            // The target follows the mouse while the button is held, but only
+            // one is added to the queue per click
+            if (queueMoveCmd ? mouseState.buttonPressed[1]
+                             : mouseState.buttons[1])
             {
                 model.selectedEntitiesMoveCmd(mouseState.mouseCoords,
-                                              shiftPressed);
+                                              queueMoveCmd);
             }
         }
         else if (mouseState.singleClick[1] || mouseState.longClick[1])
@@ -878,14 +908,16 @@ void MainWindow::setupMouseState()
 void MainWindow::updateControllerUsed()
 {
     constexpr float minMovement = 4.0f;  // [px], a mouse is never quite still
-    if (gamepad.isUsed())
+    const bool mousePressed =
+        mouseState.buttons[0] || mouseState.buttons[1] || mouseState.buttons[2];
+    // Not during a click, the menu would move the focus and scroll away
+    if (gamepad.isUsed() && !mousePressed)
     {
         controllerUsed = true;
         lastUsedMousePos = mouseState.mousePos;
     }
     else if (glm::distance(mouseState.mousePos, lastUsedMousePos) > minMovement
-             || mouseState.buttons[0] || mouseState.buttons[1]
-             || mouseState.buttons[2])
+             || mousePressed)
     {
         controllerUsed = false;
         lastUsedMousePos = mouseState.mousePos;

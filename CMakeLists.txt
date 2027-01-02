@@ -199,6 +199,9 @@ target_link_libraries(
 target_include_directories(
     test-collision
     PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/game-objects/libraries
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/obj-pool
+    ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/magic_enum/include
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ecs-comp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/helper
     ${CMAKE_CURRENT_SOURCE_DIR}/src/misc/networking
@@ -241,6 +244,8 @@ add_executable(
     src/core/client/render/thruster-fire.cpp
     src/core/client/render/muzzle-fire.cpp
     src/core/client/render/impact-fx.cpp
+    src/core/game-objects/libraries/lib-race.cpp
+    src/core/game-objects/libraries/lib-hull.cpp
 )
 target_link_libraries(
     test-client-sync
@@ -280,6 +285,7 @@ target_include_directories(
     test-world-setup
     PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core/server
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/faction
     ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ecs-comp
     ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/magic_enum/include
     ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/bitsery/include

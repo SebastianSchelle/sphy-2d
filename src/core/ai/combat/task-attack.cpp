@@ -1,6 +1,7 @@
 #include "task-attack.hpp"
 #include <comp-phy.hpp>
 #include <comp-struct.hpp>
+#include <reaction.hpp>
 #include <sector.hpp>
 #include <task-basic.hpp>
 #include <turret-orders.hpp>
@@ -28,7 +29,7 @@ TaskFunResult Attack::function(TaskFunArgs* args)
         SCHED_NEXT(1);
         return result;
     };
-    if (config.target == args->entityId)
+    if (config.target == args->entityId || mustRetreat(args))
     {
         return finish(TaskFunResult::Failed);
     }
@@ -50,14 +51,14 @@ TaskFunResult Attack::function(TaskFunArgs* args)
         return finish(TaskFunResult::Failed);
     }
     const auto* combat = reg->try_get<ecs::Combat>(args->entity);
-    const auto tactics = combat ? combat->tactics : ecs::Combat{}.tactics;
-    if (tactics == ecs::AttackTactics::HitAndRun)
+    const auto settings = combat ? *combat : ecs::Combat{};
+    if (settings.tactics == ecs::AttackTactics::HitAndRun)
     {
         flyHitAndRun(args, *target, range);
     }
     else
     {
-        flyStance(args, *target, tactics);
+        flyStance(args, *target, settings);
     }
     return TaskFunResult::Continue;
 }
@@ -75,18 +76,18 @@ vec2 Attack::calcToTarget(TaskFunArgs* args, const TargetInfo& target)
 
 void Attack::flyStance(TaskFunArgs* args,
                        const TargetInfo& target,
-                       ecs::AttackTactics tactics)
+                       const ecs::Combat& combat)
 {
     auto* reg = args->sector->getRegistry()->getRegistry();
     const auto& hull = reg->get<ecs::Hull>(args->entity);
     const auto* thrust = reg->try_get<ecs::PhyThrust>(args->entity);
-    const auto range = getTurretRange(args, hull);
+    const auto range = getTurretRange(args, hull, TurretUse::Attack);
     if (!thrust || !range)
     {
         return;
     }
     const auto course = state.stance.update(
-        tactics,
+        combat.tactics,
         {.toTarget = calcToTarget(args, target),
          .rot = reg->get<ecs::Transform>(args->entity).rot,
          .size = target.size
@@ -95,7 +96,8 @@ void Attack::flyStance(TaskFunArgs* args,
          .range = range->min,
          .maxAcc = vec2(thrust->thrustManeuverMax, thrust->thrustMainMax)
                    / reg->get<ecs::PhysicsBody>(args->entity).mass,
-         .time = args->ptrHandle->simTime},
+         .time = args->ptrHandle->simTime,
+         .distance = combat.distance},
         getTurretArcs(args, hull),
         args->entityId.index);
     reg->get<ecs::MoveCtrl>(args->entity)

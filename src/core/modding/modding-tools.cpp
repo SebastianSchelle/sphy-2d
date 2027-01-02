@@ -114,11 +114,10 @@ constexpr const char* kTurretProjectileYamlKey = "projectile";
 constexpr const char* kTurretMissileYamlKey = "missile";
 constexpr const char* kTurretNumBarrelsYamlKey = "num-barrels";
 constexpr const char* kTurretRotSpeedYamlKey = "rot-speed";
-constexpr const char* kTurretMinAngleYamlKey = "min-angle";
-constexpr const char* kTurretMaxAngleYamlKey = "max-angle";
 constexpr const char* kTurretBeamColorYamlKey = "beam-color";
 constexpr const char* kTurretArcColorYamlKey = "arc-color";
 constexpr const char* kModuleBaseTextureYamlKey = "base-texture";
+constexpr const char* kModuleTopTextureYamlKey = "top-texture";
 constexpr const char* kTurretExitsYamlKey = "barrel-exits";
 
 bool moddingModeUsesTextures(modding::ModdingToolsMode mode)
@@ -407,12 +406,6 @@ const char* exampleSlotTextureName(gobj::ModuleSlotType slotType)
             return "ex-ths-m";
         case gobj::ModuleSlotType::ThrusterManeuverL_Common:
             return "ex-ths-l";
-        case gobj::ModuleSlotType::InternalS_Common:
-            return "ex-int-s";
-        case gobj::ModuleSlotType::InternalM_Common:
-            return "ex-int-m";
-        case gobj::ModuleSlotType::InternalL_Common:
-            return "ex-int-l";
         case gobj::ModuleSlotType::RoofS_Common:
             return "ex-roof-s";
         case gobj::ModuleSlotType::RoofM_Common:
@@ -423,6 +416,7 @@ const char* exampleSlotTextureName(gobj::ModuleSlotType slotType)
             return "ex-bay-s";
         case gobj::ModuleSlotType::BayM_Common:
             return "ex-bay-m";
+        case gobj::ModuleSlotType::BayXL_Common:
         case gobj::ModuleSlotType::BayL_Common:
             return "ex-bay-l";
         default:
@@ -873,6 +867,17 @@ void loadColliderVerticesFromEntry(const YAML::Node& colEntry,
     {
         restitutionOut = colEntry["restitution"].as<float>();
     }
+    if (const YAML::Node parts = colEntry["parts"])
+    {
+        // The points of all parts, see keepColliderParts
+        for (const YAML::Node& part : parts)
+        {
+            YAML::Node entry;
+            entry["vertices"] = part;
+            loadColliderVerticesFromEntry(entry, colliderOut, restitutionOut);
+        }
+        return;
+    }
     const YAML::Node vertNode = colEntry["vertices"];
     if (!vertNode || !vertNode.IsSequence())
     {
@@ -951,10 +956,9 @@ void parseModuleInfoNumericFields(ModuleInfo& info)
         info.turretType = string(magic_enum::enum_name(info.turretTypeVal));
     }
     tryParseFloat(info.turretRotSpeed, info.turretRotSpeedVal);
-    tryParseFloat(info.turretMinAngle, info.turretMinAngleVal);
-    tryParseFloat(info.turretMaxAngle, info.turretMaxAngleVal);
-    info.turretMinAngleVal = std::clamp(info.turretMinAngleVal, -180.0f, 0.0f);
-    info.turretMaxAngleVal = std::clamp(info.turretMaxAngleVal, 0.0f, 180.0f);
+    tryParseFloat(info.turretOffsetX, info.turretOffsetVal.x);
+    tryParseFloat(info.turretOffsetY, info.turretOffsetVal.y);
+    tryParseFloat(info.turretRot, info.turretRotVal);
     tryParseFloat(info.turretExitSpeed, info.turretExitSpeedVal);
     tryParseFloat(info.turretReloadTime, info.turretReloadTimeVal);
     tryParseFloat(info.turretDps, info.turretDpsVal);
@@ -965,8 +969,6 @@ void parseModuleInfoNumericFields(ModuleInfo& info)
     tryParseUint32Text(info.turretBeamColor, info.turretBeamColorVal);
     tryParseUint32Text(info.turretArcColor, info.turretArcColorVal);
     floatToString(info.turretRotSpeedVal, info.turretRotSpeed, 2);
-    floatToString(info.turretMinAngleVal, info.turretMinAngle, 2);
-    floatToString(info.turretMaxAngleVal, info.turretMaxAngle, 2);
     floatToString(info.turretExitSpeedVal, info.turretExitSpeed, 2);
     floatToString(info.turretReloadTimeVal, info.turretReloadTime, 2);
     floatToString(info.turretDpsVal, info.turretDps, 2);
@@ -1034,22 +1036,22 @@ void parseCompositionEntryFields(CompositionEntryInfo& entry)
 
 void parseChildEntryFields(ChildEntryInfo& entry)
 {
-    int count = 0;
+    float count = 0.0f;
     try
     {
         size_t pos = 0;
-        const long parsed = std::stol(entry.count, &pos, 10);
-        if (pos == entry.count.size())
+        const float parsed = std::stof(entry.count, &pos);
+        if (pos == entry.count.size() && std::isfinite(parsed))
         {
-            count = static_cast<int>(parsed);
+            count = parsed;
         }
     }
     catch (...)
     {
-        count = 0;
+        count = 0.0f;
     }
-    entry.countVal = static_cast<uint8_t>(std::clamp(count, 0, 255));
-    entry.count = std::to_string(static_cast<int>(entry.countVal));
+    entry.countVal = std::clamp(count, 0.0f, 255.0f);
+    entry.count = fmt::format("{:g}", entry.countVal);
 }
 
 YAML::Node buildCompositionYaml(const vector<CompositionEntryInfo>& entries)
@@ -1076,7 +1078,7 @@ YAML::Node buildChildrenYaml(const vector<ChildEntryInfo>& entries)
         {
             continue;
         }
-        childrenNode[entry.asteroidName] = static_cast<int>(entry.countVal);
+        childrenNode[entry.asteroidName] = entry.countVal;
     }
     return childrenNode;
 }
@@ -1123,9 +1125,8 @@ void loadChildrenFromYaml(const YAML::Node& childrenNode,
         row.asteroidName = entry.first.as<string>();
         float countRaw = 0.0f;
         TRY_YAML_DICT(countRaw, entry.second, countRaw);
-        row.countVal = static_cast<uint8_t>(
-            std::clamp<int>(static_cast<int>(std::lround(countRaw)), 0, 255));
-        row.count = std::to_string(static_cast<int>(row.countVal));
+        row.countVal = std::clamp(countRaw, 0.0f, 255.0f);
+        row.count = fmt::format("{:g}", row.countVal);
         entries.push_back(row);
     }
 }
@@ -1191,8 +1192,12 @@ void writeModuleDataYaml(YAML::Node& dataNode, const ModuleInfo& info)
             dataNode[kTurretTypeYamlKey] = info.turretType;
             dataNode[kTurretNumBarrelsYamlKey] = info.turretNumBarrelsVal;
             dataNode[kTurretRotSpeedYamlKey] = info.turretRotSpeedVal;
-            dataNode[kTurretMinAngleYamlKey] = info.turretMinAngleVal;
-            dataNode[kTurretMaxAngleYamlKey] = info.turretMaxAngleVal;
+            if (info.turretOffsetVal != vec2(0.0f) || info.turretRotVal != 0.0f)
+            {
+                dataNode["turret-offset"].push_back(info.turretOffsetVal.x);
+                dataNode["turret-offset"].push_back(info.turretOffsetVal.y);
+                dataNode["turret-rot"] = info.turretRotVal;
+            }
             writeSfxYaml(dataNode, info.sfx);
             switch (info.turretTypeVal)
             {
@@ -2626,6 +2631,8 @@ void ModdingTools::setupDataModel(ui::UserInterface& userInterface)
         hullHandle.RegisterMember("length", &GeneralInfo::length);
         hullHandle.RegisterMember("mass", &GeneralInfo::mass);
         hullHandle.RegisterMember("inertia", &GeneralInfo::inertia);
+        hullHandle.RegisterMember("internalVolume",
+                                  &GeneralInfo::internalVolume);
         hullHandle.RegisterMember("internalGyroTorque",
                                   &GeneralInfo::internalGyroTorque);
         hullHandle.RegisterMember("shipClass", &GeneralInfo::shipClass);
@@ -2717,10 +2724,11 @@ void ModdingTools::setupDataModel(ui::UserInterface& userInterface)
                                     &ModuleInfo::turretNumBarrels);
         moduleHandle.RegisterMember("turretRotSpeed",
                                     &ModuleInfo::turretRotSpeed);
-        moduleHandle.RegisterMember("turretMinAngle",
-                                    &ModuleInfo::turretMinAngle);
-        moduleHandle.RegisterMember("turretMaxAngle",
-                                    &ModuleInfo::turretMaxAngle);
+        moduleHandle.RegisterMember("turretOffsetX",
+                                    &ModuleInfo::turretOffsetX);
+        moduleHandle.RegisterMember("turretOffsetY",
+                                    &ModuleInfo::turretOffsetY);
+        moduleHandle.RegisterMember("turretRot", &ModuleInfo::turretRot);
         moduleHandle.RegisterMember("turretExitSpeed",
                                     &ModuleInfo::turretExitSpeed);
         moduleHandle.RegisterMember("turretReloadTime",
@@ -4584,24 +4592,36 @@ void ModdingTools::draw(gfx::RenderEngine& renderer)
             const int8_t z = gfx::RenderEngine::zIdxShipHull
                              + gobj::ModuleSlotZOffset[static_cast<size_t>(
                                  moduleInfo.slotTypeVal)];
-            for (size_t i = 0; i < baseTextures.size(); ++i)
+            // The center of the view is the rotation center of the turret
+            const bool isTurret =
+                moduleInfo.moduleTypeVal == gobj::ModuleType::Turret;
+            const vec2 offset =
+                isTurret ? moduleInfo.turretOffsetVal : vec2(0.0f);
+            const float rot =
+                isTurret ? -smath::degToRad(moduleInfo.turretRotVal) : 0.0f;
+            const auto drawLayer =
+                [&](const vector<TextureInfo>& layer, int8_t layerZ)
             {
-                auto& texture = baseTextures[i];
-                const gfx::TextureHandle texHandle =
-                    renderer.getTextureHandle(texture.name);
-                const glm::vec2 drawSize = moddingTextureDrawSize(texture);
-                renderer.queueTexRect(
-                    glm::vec2(texture.posXVal, texture.posYVal),
-                    drawSize,
-                    texHandle,
-                    -smath::degToRad(texture.rotVal),
-                    z + texture.zIndexVal,
-                    0xffffffff,
-                    0,
-                    glm::vec2(texture.tileOffXVal, texture.tileOffYVal),
-                    glm::vec2(texture.tileCntXVal, texture.tileCntYVal));
-            }
-            drawTextures(renderer, z);
+                for (const auto& texture : layer)
+                {
+                    renderer.queueTexRect(
+                        smath::rotateVec2(vec2(texture.posXVal, texture.posYVal)
+                                              - offset,
+                                          rot),
+                        moddingTextureDrawSize(texture),
+                        renderer.getTextureHandle(texture.name),
+                        rot - smath::degToRad(texture.rotVal),
+                        layerZ + texture.zIndexVal,
+                        0xffffffff,
+                        0,
+                        glm::vec2(texture.tileOffXVal, texture.tileOffYVal),
+                        glm::vec2(texture.tileCntXVal, texture.tileCntYVal));
+                }
+            };
+            const int8_t zTurret = z + (baseTextures.empty() ? 0 : 1);
+            drawLayer(baseTextures, z);
+            drawTextures(renderer, zTurret);
+            drawLayer(moduleInfo.topTextures, zTurret + 1);
             if (moduleInfo.moduleTypeVal == gobj::ModuleType::Turret)
             {
                 drawTurretExits(renderer);
@@ -4673,14 +4693,10 @@ void ModdingTools::drawSlots(gfx::RenderEngine& renderer)
             case gobj::ModuleSlotType::ThrusterManeuverL_Common:
                 drawThrusterManeuverSlot(renderer, slot, sel);
                 break;
-            case gobj::ModuleSlotType::InternalS_Common:
-            case gobj::ModuleSlotType::InternalM_Common:
-            case gobj::ModuleSlotType::InternalL_Common:
-                drawInternalSlot(renderer, slot, sel);
-                break;
             case gobj::ModuleSlotType::BayS_Common:
             case gobj::ModuleSlotType::BayM_Common:
             case gobj::ModuleSlotType::BayL_Common:
+            case gobj::ModuleSlotType::BayXL_Common:
                 drawBaySlot(renderer, slot, sel);
                 break;
             default:
@@ -4809,17 +4825,6 @@ void ModdingTools::drawThrusterManeuverSlot(gfx::RenderEngine& renderer,
                            selected);
 }
 
-void ModdingTools::drawInternalSlot(gfx::RenderEngine& renderer,
-                                    const SlotInfo& slot,
-                                    bool selected)
-{
-    drawExampleSlotTexture(renderer,
-                           slot,
-                           exampleSlotTextureName(slot.slotTypeVal),
-                           0xff44ff44,
-                           selected);
-}
-
 void ModdingTools::drawBaySlot(gfx::RenderEngine& renderer,
                                const SlotInfo& slot,
                                bool selected)
@@ -4903,6 +4908,15 @@ bool ModdingTools::loadHullDataFromPath(const string& path)
             formatModdingTorqueKNmString(genInfo.internalGyroTorqueVal,
                                          genInfo.internalGyroTorque);
         }
+        if (hullNode["internal-volume"])
+        {
+            genInfo.internalVolumeVal = hullNode["internal-volume"].as<float>();
+        }
+        else
+        {
+            genInfo.internalVolumeVal = 0.0f;
+        }
+        floatToString(genInfo.internalVolumeVal, genInfo.internalVolume, 2);
         loadModuleStorageVolumesFromYaml(hullNode, genInfo.storageVolumes);
 
         string texKey;
@@ -5192,10 +5206,12 @@ bool ModdingTools::loadModuleDataFromPath(const string& path)
         moduleInfo.turretNumBarrelsVal = 0;
         moduleInfo.turretRotSpeed = "1";
         moduleInfo.turretRotSpeedVal = 1.0f;
-        moduleInfo.turretMinAngle = "-180";
-        moduleInfo.turretMinAngleVal = -180.0f;
-        moduleInfo.turretMaxAngle = "180";
-        moduleInfo.turretMaxAngleVal = 180.0f;
+        moduleInfo.topTextures.clear();
+        moduleInfo.turretOffsetX = "0";
+        moduleInfo.turretOffsetY = "0";
+        moduleInfo.turretRot = "0";
+        moduleInfo.turretOffsetVal = vec2(0.0f);
+        moduleInfo.turretRotVal = 0.0f;
         const YAML::Node dataNode = modNode["data"];
         if (dataNode && dataNode.IsMap())
         {
@@ -5245,21 +5261,20 @@ bool ModdingTools::loadModuleDataFromPath(const string& path)
                               2);
             }
             moduleInfo.sfx = readSfxYaml(dataNode);
-            if (dataNode[kTurretMinAngleYamlKey])
+            if (const YAML::Node offset = dataNode["turret-offset"];
+                offset && offset.IsSequence() && offset.size() == 2)
             {
-                moduleInfo.turretMinAngleVal =
-                    dataNode[kTurretMinAngleYamlKey].as<float>();
-                floatToString(moduleInfo.turretMinAngleVal,
-                              moduleInfo.turretMinAngle,
-                              2);
+                moduleInfo.turretOffsetVal = {offset[0].as<float>(),
+                                              offset[1].as<float>()};
+                floatToString(
+                    moduleInfo.turretOffsetVal.x, moduleInfo.turretOffsetX, 3);
+                floatToString(
+                    moduleInfo.turretOffsetVal.y, moduleInfo.turretOffsetY, 3);
             }
-            if (dataNode[kTurretMaxAngleYamlKey])
+            if (dataNode["turret-rot"])
             {
-                moduleInfo.turretMaxAngleVal =
-                    dataNode[kTurretMaxAngleYamlKey].as<float>();
-                floatToString(moduleInfo.turretMaxAngleVal,
-                              moduleInfo.turretMaxAngle,
-                              2);
+                moduleInfo.turretRotVal = dataNode["turret-rot"].as<float>();
+                floatToString(moduleInfo.turretRotVal, moduleInfo.turretRot, 2);
             }
             if (dataNode[kTurretProjectileYamlKey])
             {
@@ -5378,6 +5393,14 @@ bool ModdingTools::loadModuleDataFromPath(const string& path)
                     root, moduleInfo.baseTexture, baseTextures, texOpts);
             }
         }
+        if (modNode[kModuleTopTextureYamlKey])
+        {
+            loadTexturesFromRootBundle(
+                root,
+                modNode[kModuleTopTextureYamlKey].as<string>(),
+                moduleInfo.topTextures,
+                texOpts);
+        }
     }
     catch (const YAML::Exception& e)
     {
@@ -5395,6 +5418,62 @@ bool ModdingTools::loadModuleDataFromPath(const string& path)
     filteredNewBaseTexturePickerNames.clear();
     parseEditorNumericFields();
     return true;
+}
+
+/** It can not be edited here, takes it from the existing file */
+/**
+ * The editor only knows a list of points. As long as they are not changed, a
+ * collider made of several parts is saved as it is in the file.
+ */
+static void keepColliderParts(const string& path,
+                              const string& key,
+                              const std::vector<ColliderVertex>& vertices,
+                              YAML::Node& colEntry)
+{
+    try
+    {
+        const YAML::Node old = YAML::LoadFile(path)["collider"][key];
+        if (!old["parts"])
+        {
+            return;
+        }
+        std::vector<ColliderVertex> oldVertices;
+        float restitution;
+        loadColliderVerticesFromEntry(old, oldVertices, restitution);
+        // The precision of the input fields
+        const auto isSame = [](const ColliderVertex& a, const ColliderVertex& b)
+        {
+            return std::fabs(a.xVal - b.xVal) < 0.011f
+                   && std::fabs(a.yVal - b.yVal) < 0.011f;
+        };
+        if (std::ranges::equal(vertices, oldVertices, isSame))
+        {
+            colEntry.remove("vertices");
+            colEntry["parts"] = old["parts"];
+        }
+    }
+    catch (const YAML::Exception&)
+    {
+        // New file
+    }
+}
+
+static void keepRace(const string& path,
+                     const char* section,
+                     const string& key,
+                     YAML::Node& node)
+{
+    try
+    {
+        if (const YAML::Node race = YAML::LoadFile(path)[section][key]["race"])
+        {
+            node["race"] = race;
+        }
+    }
+    catch (const YAML::Exception&)
+    {
+        // New file
+    }
 }
 
 bool ModdingTools::saveModuleDataToPath(const string& path)
@@ -5418,6 +5497,10 @@ bool ModdingTools::saveModuleDataToPath(const string& path)
     {
         moduleInfo.baseTexture = key + "-base";
         modNode[kModuleBaseTextureYamlKey] = moduleInfo.baseTexture;
+    }
+    if (!moduleInfo.topTextures.empty())
+    {
+        modNode[kModuleTopTextureYamlKey] = key + "-top";
     }
     modNode["mass"] = moduleInfo.massVal;
     if (!moduleInfo.description.empty())
@@ -5453,6 +5536,12 @@ bool ModdingTools::saveModuleDataToPath(const string& path)
     {
         root["textures"][moduleInfo.baseTexture] = baseTexBundle;
     }
+    if (!moduleInfo.topTextures.empty())
+    {
+        root["textures"][key + "-top"] =
+            buildTexturesYamlBundle(moduleInfo.topTextures);
+    }
+    keepRace(path, "module", key, modNode);
     root["module"] = YAML::Node(YAML::NodeType::Map);
     root["module"][key] = modNode;
 
@@ -5660,6 +5749,7 @@ bool ModdingTools::saveStationPartDataToPath(const string& path)
             vertSeq.push_back(pair);
         }
         colEntry["vertices"] = vertSeq;
+        keepColliderParts(path, key, collider, colEntry);
     }
 
     YAML::Node partNode;
@@ -5708,6 +5798,7 @@ bool ModdingTools::saveStationPartDataToPath(const string& path)
     root["textures"][key] = texBundle;
     root["collider"] = YAML::Node(YAML::NodeType::Map);
     root["collider"][key] = colEntry;
+    keepRace(path, "station-part", key, partNode);
     root["station-part"] = YAML::Node(YAML::NodeType::Map);
     root["station-part"][key] = partNode;
 
@@ -5872,6 +5963,7 @@ bool ModdingTools::saveProjectileDataToPath(const string& path)
             vertSeq.push_back(pair);
         }
         colEntry["vertices"] = vertSeq;
+        keepColliderParts(path, key, collider, colEntry);
     }
 
     YAML::Node projNode;
@@ -6063,6 +6155,7 @@ bool ModdingTools::saveMissileDataToPath(const string& path)
             vertSeq.push_back(pair);
         }
         colEntry["vertices"] = vertSeq;
+        keepColliderParts(path, key, collider, colEntry);
     }
 
     YAML::Node missileNode;
@@ -6111,6 +6204,7 @@ bool ModdingTools::saveHullDataToPath(const string& path)
     hullNode["hullpoints"] = hpVal;
     hullNode["mass"] = genInfo.massVal;
     hullNode["internal-gyro-torque"] = genInfo.internalGyroTorqueVal;
+    hullNode["internal-volume"] = genInfo.internalVolumeVal;
     writeModuleStorageVolumesToYaml(hullNode, genInfo.storageVolumes);
     hullNode["collider"] = key;
     hullNode["textures"] = key;
@@ -6140,7 +6234,8 @@ bool ModdingTools::saveHullDataToPath(const string& path)
     try
     {
         const YAML::Node oldNode = YAML::LoadFile(path)["hull"][key];
-        for (const char* oldKey : {"reverse-exhausts", "shieldpoints"})
+        for (const char* oldKey :
+             {"reverse-exhausts", "shieldpoints", "faction-logos", "race"})
         {
             if (oldNode[oldKey])
             {
@@ -6166,6 +6261,7 @@ bool ModdingTools::saveHullDataToPath(const string& path)
             vertSeq.push_back(pair);
         }
         colEntry["vertices"] = vertSeq;
+        keepColliderParts(path, key, collider, colEntry);
     }
 
     YAML::Node root;
@@ -6341,6 +6437,7 @@ bool ModdingTools::saveAsteroidDataToPath(const string& path)
             vertSeq.push_back(pair);
         }
         colEntry["vertices"] = vertSeq;
+        keepColliderParts(path, key, collider, colEntry);
     }
 
     YAML::Node asteroidNode;

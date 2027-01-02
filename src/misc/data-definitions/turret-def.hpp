@@ -18,6 +18,7 @@ enum class DamageType : uint8_t
     Mining,
     Repair,
     Collector,
+    Salvage,
     NumDamageTypes,
 };
 

@@ -770,6 +770,52 @@ inline bool pointInConvex(const vec2& p, const std::vector<vec2>& poly)
     return true;
 }
 
+/** @param hull  around all parts, see gobj::Collider */
+inline bool pointInParts(const vec2& p,
+                         const std::vector<vec2>& hull,
+                         const std::vector<std::vector<vec2>>& parts)
+{
+    return pointInConvex(p, hull)
+           && (parts.size() == 1
+               || std::any_of(parts.begin(),
+                              parts.end(),
+                              [&](const std::vector<vec2>& part)
+                              { return pointInConvex(p, part); }));
+}
+
+/** First hit of all parts, see rayVsConvex */
+inline bool rayVsParts(const vec2& origin,
+                       const vec2& dir,
+                       float maxT,
+                       const std::vector<vec2>& hull,
+                       const std::vector<std::vector<vec2>>& parts,
+                       float& hitT,
+                       vec2& hitPoint)
+{
+    if (!rayVsConvex(origin, dir, maxT, hull, hitT, hitPoint))
+    {
+        return false;
+    }
+    if (parts.size() == 1)
+    {
+        return true;
+    }
+    bool hit = false;
+    for (const auto& part : parts)
+    {
+        float t;
+        vec2 point;
+        if (rayVsConvex(origin, dir, maxT, part, t, point)
+            && (!hit || t < hitT))
+        {
+            hit = true;
+            hitT = t;
+            hitPoint = point;
+        }
+    }
+    return hit;
+}
+
 /** Counterclockwise, without duplicate vertices and vertices inside edges */
 inline std::vector<vec2> convexHull(std::vector<vec2> points)
 {

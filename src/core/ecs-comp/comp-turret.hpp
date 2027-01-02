@@ -51,6 +51,7 @@ struct Turret
     {
         ProjectileData() : reloadTimer(0.0f) {}
         float reloadTimer = 0.0f;
+        uint8_t barrel = 0;  // next shot, server only
     };
     struct LaserData
     {
@@ -86,6 +87,12 @@ struct Turret
     fromGobjTurretData(const gobj::mdata::Turret& turretData,
                        ecs::EntityId exceptEntId = ecs::EntityId::Invalid());
     void setAimMode(AimMode aimMode);
+    void switchOff()
+    {
+        setAimMode(AimMode::None);
+        fireMode = FireMode::None;
+        isFiring = false;
+    }
 
     AimMode aimMode = AimMode::None;
     FireMode fireMode = FireMode::None;
@@ -94,6 +101,10 @@ struct Turret
     TurretData data = ProjectileData{};
     float currentAngle = 0.0f;
     bool isFiring = false;
+    // Limits of the hull slot it is mounted on [rad], see gobj::ModuleSlot.
+    // Server only, the client reads them from the slot
+    float minAngle = -M_PIf;
+    float maxAngle = M_PIf;
 };
 
 
@@ -181,8 +192,20 @@ EXT_SER(Turret, SER_TURRET)
 EXT_DES(Turret, SER_TURRET)
 
 
+/**
+ * Tractor beam. Pulls items to the ship, or pushes a part of the cargo to
+ * another one. Pushing is only done by order and comes first.
+ */
 struct Collector
 {
+    struct Push
+    {
+        EntityId target = EntityId::Invalid();
+        GenericHandle item = GenericHandle::Invalid();
+        uint32_t quantity = 0;  // 0: no order
+        bool started = false;   // the item is in the beam: currTarget
+    };
+
     static const uint16_t VERSION = 1;
     static constexpr string NAME = "collector";
 
@@ -190,6 +213,7 @@ struct Collector
     GenericHandle32 currTarget;
     GenericHandle32 beamHandle;
     uint16_t counter;
+    Push push;  // only known by the server
 };
 
 #define SER_COLLECTOR S1b(o.en);

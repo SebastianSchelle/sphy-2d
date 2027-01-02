@@ -17,6 +17,7 @@ enum class ParticleKind : uint8_t
     Spark,  // light
     Stone,
     Metal,
+    Scrap,  // larger parts of a wreck, they tumble
 };
 
 /** Glowing particle, smoke or debris, it exists until its life is over */

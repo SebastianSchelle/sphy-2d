@@ -28,6 +28,7 @@ class TargetList
         vec2 pos;
         ecs::EntityId id;
         GenericHandle faction;
+        float strength = 0.0f;  // hull and shield points
     };
 
     bool isCurrent(uint32_t frame) const
@@ -55,6 +56,19 @@ class TargetList
                               const std::optional<SearchArea>& area,
                               F&& factor) const
     {
+        return findBest(
+            ownFaction,
+            area,
+            [&](const Target& target)
+            { return factor(target.id) * glm::distance(target.pos, pos); });
+    }
+
+    /** Target of another faction with the smallest score(target) */
+    template <typename F>
+    const Target* findBest(const GenericHandle& ownFaction,
+                           const std::optional<SearchArea>& area,
+                           F&& score) const
+    {
         const auto getX = [](const Target& t) { return t.pos.x; };
         auto it = targets.begin();
         auto end = targets.end();
@@ -66,7 +80,7 @@ class TargetList
                 targets, area->center.x + area->radius, {}, getX);
         }
         const Target* best = nullptr;
-        float bestDist = std::numeric_limits<float>::max();
+        float bestScore = std::numeric_limits<float>::max();
         for (; it < end; ++it)
         {
             if (it->faction == ownFaction
@@ -75,10 +89,10 @@ class TargetList
             {
                 continue;
             }
-            const float dist = factor(it->id) * glm::distance(it->pos, pos);
-            if (dist < bestDist)
+            const float value = score(*it);
+            if (value < bestScore)
             {
-                bestDist = dist;
+                bestScore = value;
                 best = &*it;
             }
         }

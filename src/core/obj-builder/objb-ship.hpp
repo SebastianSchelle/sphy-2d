@@ -6,8 +6,10 @@
 #include "entt/entity/fwd.hpp"
 #include "faction.hpp"
 #include "task-basic.hpp"
+#include <cmath>
 #include <comp-struct.hpp>
 #include <lib-hull.hpp>
+#include <limits>
 #include <mod-manager.hpp>
 #include <objb-general.hpp>
 
@@ -126,6 +128,37 @@ struct ShipHull
         if (storage)
         {
             storage->updateStatsFromEntity(entity, reg, ptrHandle);
+        }
+    }
+
+    /** @param part  of the tank in the hull, replaces the fuel of the ship */
+    static void setFuel(ecs::PtrHandle* ptrHandle,
+                        entt::registry* reg,
+                        entt::entity entity,
+                        float part)
+    {
+        auto* storage = reg->try_get<ecs::Storage>(entity);
+        const auto* hull = reg->try_get<ecs::Hull>(entity);
+        const auto* hullData =
+            hull ? ptrHandle->modManager->getHullLib().getItem(
+                       gobj::HullHandle(hull->hullHandle))
+                 : nullptr;
+        auto& items = ptrHandle->modManager->getItemLib();
+        const auto handle = items.getHandle(ptrHandle->fuelItem);
+        const auto* item = items.getItem(handle);
+        if (!storage || !hullData || !item || item->volume <= 0.0f)
+        {
+            return;
+        }
+        storage->removeItem(
+            handle, *item, std::numeric_limits<uint32_t>::max());
+        const float tank = hullData->volume[(size_t)gobj::ItemStorageType::Tank]
+                           * ptrHandle->volumeMultiplier;
+        const float units = std::clamp(part, 0.0f, 1.0f) * tank / item->volume;
+        storage->tryAddItem(handle, *item, (uint32_t)units);
+        if (auto* phyThrust = reg->try_get<ecs::PhyThrust>(entity))
+        {
+            phyThrust->fuelReserve = units - std::floor(units);
         }
     }
 };

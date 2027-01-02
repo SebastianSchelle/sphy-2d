@@ -1,6 +1,7 @@
 #include "task-hunt.hpp"
 #include <comp-phy.hpp>
 #include <enemy-search.hpp>
+#include <reaction.hpp>
 #include <sector.hpp>
 
 namespace ai
@@ -18,12 +19,24 @@ TaskFunResult Hunt::function(TaskFunArgs* args)
     {
         return TaskFunResult::EcsCompMissing;
     }
+    if (mustRetreat(args))
+    {
+        state.attack.reset();
+        config.area.wait(args);
+        return TaskFunResult::Continue;
+    }
     if (!state.attack)
     {
-        const auto target = findEnemy(args);
+        std::optional<SearchArea> area;
+        if (config.area.isLimited())
+        {
+            area = SearchArea{.center = config.area.getCenter(args),
+                              .radius = config.area.radius};
+        }
+        const auto target = findEnemy(args, area);
         if (target == ecs::EntityId::Invalid())
         {
-            moveCtrl->stop();
+            config.area.wait(args);
             return TaskFunResult::Continue;
         }
         state.attack = Attack{.config = {.target = target}};

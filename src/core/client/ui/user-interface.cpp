@@ -341,8 +341,26 @@ bool UserInterface::focusMenuElement()
     {
         return true;
     }
-    // The previous element of this menu, if there is one
-    menu->GetFocusLeafNode()->Focus(true);
+    // The previous element of this menu, if there is one. The mouse focuses the
+    // text inside of a button, so look for the button around it.
+    const auto focusAround = [menu](Rml::Element* element)
+    {
+        for (; element && element != menu; element = element->GetParentNode())
+        {
+            if (element->GetComputedValues().tab_index()
+                == Rml::Style::TabIndex::Auto)
+            {
+                element->Focus(true);
+                return;
+            }
+        }
+    };
+    focusAround(menu->GetFocusLeafNode());
+    if (auto* hovered = rmlContext->GetHoverElement();
+        !hasFocus() && hovered && hovered->GetOwnerDocument() == menu)
+    {
+        focusAround(hovered);
+    }
     if (!hasFocus())
     {
         menu->Focus(true);
@@ -653,6 +671,136 @@ void UserInterface::tipsShow()
 void UserInterface::tipsHide()
 {
     hideDocument("tips");
+}
+
+void UserInterface::shipInfoShow()
+{
+    auto doc = getDocument("ship-info");
+    if (doc && !doc->IsVisible())
+    {
+        doc->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
+    }
+}
+
+void UserInterface::shipInfoHide()
+{
+    hideDocument("ship-info");
+}
+
+void UserInterface::setShipInfo(ShipInfoValues&& values)
+{
+    dmIf.shipInfo.data.setValues(std::move(values), tim::nowU());
+    dmIf.hShipInfo.DirtyVariable("win");
+}
+
+void UserInterface::setCollectFilter(DmCollectFilter::Values&& values)
+{
+    dmIf.collectFilter.data.setValues(std::move(values), tim::nowU());
+    dmIf.hCollectFilter.DirtyVariable("win");
+}
+
+void UserInterface::setObjectInfo(std::optional<DmObjectInfo>&& values)
+{
+    auto* doc = getDocument("object-info");
+    if (!doc)
+    {
+        return;
+    }
+    if (!values)
+    {
+        if (doc->IsVisible())
+        {
+            doc->Hide();
+        }
+        return;
+    }
+    dmIf.objectInfo.title = values->title;
+    dmIf.objectInfo.data = std::move(*values);
+    dmIf.hObjectInfo.DirtyVariable("win");
+    if (!doc->IsVisible())
+    {
+        doc->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
+    }
+}
+
+void UserInterface::shipTaskShow()
+{
+    if (auto* doc = getDocument("ship-task"))
+    {
+        doc->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
+        doc->PullToFront();
+    }
+}
+
+void UserInterface::shipTaskHide()
+{
+    hideDocument("ship-task");
+}
+
+void UserInterface::collectFilterShow()
+{
+    if (auto* doc = getDocument("collect-filter"))
+    {
+        doc->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
+        doc->PullToFront();
+    }
+}
+
+void UserInterface::collectFilterHide()
+{
+    hideDocument("collect-filter");
+}
+
+string UserInterface::getHoveredTooltip() const
+{
+    for (auto* element = rmlContext->GetHoverElement(); element;
+         element = element->GetParentNode())
+    {
+        if (element->HasAttribute("tooltip"))
+        {
+            return element->GetAttribute<Rml::String>("tooltip", "");
+        }
+    }
+    return "";
+}
+
+void UserInterface::setTooltip(const vec2& pos, vector<string>&& lines)
+{
+    auto* doc = getDocument("tooltip");
+    if (!doc)
+    {
+        return;
+    }
+    if (lines.empty())
+    {
+        if (doc->IsVisible())
+        {
+            doc->Hide();
+        }
+        return;
+    }
+    if (lines != dmIf.tooltip.lines)
+    {
+        dmIf.tooltip.lines = std::move(lines);
+        dmIf.hTooltip.DirtyVariable("lines");
+    }
+    if (!doc->IsVisible())
+    {
+        doc->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
+        rmlContext->Update();  // for the size
+    }
+    constexpr float kOffset = 16.0f;  // the pointer does not cover the text
+    const auto screen = rmlContext->GetDimensions();
+    const auto place = [](float pointer, float size, float max)
+    {
+        return pointer + kOffset + size <= max
+                   ? pointer + kOffset
+                   : std::max(0.0f, pointer - size - 4.0f);
+    };
+    const float left = place(pos.x, doc->GetOffsetWidth(), (float)screen.x);
+    const float top = place(pos.y, doc->GetOffsetHeight(), (float)screen.y);
+    doc->SetProperty("left", std::to_string((int)left) + "px");
+    doc->SetProperty("top", std::to_string((int)top) + "px");
 }
 
 void UserInterface::interactShow(const vec2& pos, vector<InteractEntry> entries)

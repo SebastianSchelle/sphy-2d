@@ -461,8 +461,24 @@ bool ModManager::loadGameLibs(PtrHandles& ptrHandles, const ModInfo& modInfo)
                 return false;
             }
         }
+        if (phase == GameLibLoadPhase::GameObjects)
+        {
+            loadAsteroidChildren();
+        }
     }
     return true;
+}
+
+void ModManager::loadAsteroidChildren()
+{
+    for (const auto& [key, node] : parentAsteroids)
+    {
+        if (auto* asteroid = asteroidLib.getItem(asteroidLib.getHandle(key)))
+        {
+            gobj::Asteroid::loadChildrenFromYaml(*asteroid, node, asteroidLib);
+        }
+    }
+    parentAsteroids.clear();
 }
 
 bool ModManager::loadGameLib(PtrHandles& ptrHandles,
@@ -494,6 +510,14 @@ bool ModManager::loadGameLib(PtrHandles& ptrHandles,
 
     if (phase == GameLibLoadPhase::Dependencies)
     {
+        foreachObjectDef(libs["races"],
+                         [&](const std::string& objName, const YAML::Node& node)
+                         {
+                             const gobj::Race race = gobj::Race::fromYaml(node);
+                             string key = race.name != "" ? race.name : objName;
+                             raceLib.addItem(key, race);
+                             LG_I("Added race: {}", key);
+                         });
         foreachObjectDef(libs["textures"],
                          [&](const std::string& objName, const YAML::Node& node)
                          {
@@ -564,42 +588,43 @@ bool ModManager::loadGameLib(PtrHandles& ptrHandles,
     }
     else if (phase == GameLibLoadPhase::GameObjects)
     {
-        foreachObjectDef(
-            libs["module"],
-            [&](const std::string& objName, const YAML::Node& node)
-            {
-                const gobj::Module module = gobj::Module::fromYaml(
-                    node,
-                    texturesLib,
-                    projectileLib,
-                    missileLib,
-                    beamLib,
-                    sfxLib);
-                string key = module.name != "" ? module.name : objName;
-                moduleLib.addItem(key, module);
-                LG_I("Added module: {}", key);
-            });
+        foreachObjectDef(libs["module"],
+                         [&](const std::string& objName, const YAML::Node& node)
+                         {
+                             const gobj::Module module =
+                                 gobj::Module::fromYaml(node,
+                                                        texturesLib,
+                                                        projectileLib,
+                                                        missileLib,
+                                                        beamLib,
+                                                        sfxLib,
+                                                        raceLib);
+                             string key =
+                                 module.name != "" ? module.name : objName;
+                             moduleLib.addItem(key, module);
+                             LG_I("Added module: {}", key);
+                         });
         foreachObjectDef(libs["hull"],
                          [&](const std::string& objName, const YAML::Node& node)
                          {
                              const gobj::Hull hull = gobj::Hull::fromYaml(
-                                 node, texturesLib, colliderLib);
+                                 node, texturesLib, colliderLib, raceLib);
                              string key = hull.name != "" ? hull.name : objName;
                              hullLib.addItem(key, hull);
                              LG_I("Added hull blueprint: {}", key);
                          });
-        foreachObjectDef(
-            libs["station-part"],
-            [&](const std::string& objName, const YAML::Node& node)
-            {
-                const gobj::StationPart stationPart =
-                    gobj::StationPart::fromYaml(node, texturesLib, colliderLib);
-                string key =
-                    stationPart.name != "" ? stationPart.name : objName;
-                stationPartLib.addItem(key, stationPart);
-                LG_I("Added station part: {}", key);
-            });
-        std::vector<std::pair<std::string, YAML::Node>> asteroidYamlEntries;
+        foreachObjectDef(libs["station-part"],
+                         [&](const std::string& objName, const YAML::Node& node)
+                         {
+                             const gobj::StationPart stationPart =
+                                 gobj::StationPart::fromYaml(
+                                     node, texturesLib, colliderLib, raceLib);
+                             string key = stationPart.name != ""
+                                              ? stationPart.name
+                                              : objName;
+                             stationPartLib.addItem(key, stationPart);
+                             LG_I("Added station part: {}", key);
+                         });
         foreachObjectDef(libs["asteroids"],
                          [&](const std::string& objName, const YAML::Node& node)
                          {
@@ -608,19 +633,9 @@ bool ModManager::loadGameLib(PtrHandles& ptrHandles,
                              string key =
                                  asteroid.name != "" ? asteroid.name : objName;
                              asteroidLib.addItem(key, asteroid);
-                             asteroidYamlEntries.emplace_back(key, node);
+                             parentAsteroids.emplace_back(key, node);
                              LG_I("Added asteroid: {}", key);
                          });
-        for (const auto& [key, node] : asteroidYamlEntries)
-        {
-            const gobj::AsteroidHandle handle = asteroidLib.getHandle(key);
-            gobj::Asteroid* asteroid = asteroidLib.getItem(handle);
-            if (asteroid == nullptr)
-            {
-                continue;
-            }
-            gobj::Asteroid::loadChildrenFromYaml(*asteroid, node, asteroidLib);
-        }
     }
     else
     {
@@ -628,8 +643,8 @@ bool ModManager::loadGameLib(PtrHandles& ptrHandles,
             libs["ship-recipes"],
             [&](const std::string& objName, const YAML::Node& node)
             {
-                const gobj::ShipRecipe shipRecipe =
-                    gobj::ShipRecipe::fromYaml(node, hullLib, moduleLib);
+                const gobj::ShipRecipe shipRecipe = gobj::ShipRecipe::fromYaml(
+                    node, hullLib, moduleLib, raceLib);
                 string key = shipRecipe.name != "" ? shipRecipe.name : objName;
                 shipRecipeLib.addItem(key, shipRecipe);
                 LG_I("Added ship recipe: {}", key);
@@ -769,10 +784,19 @@ bool ModManager::loadTextures(PtrHandles& ptrHandles, const ModInfo& modInfo)
                     const std::string texName =
                         fileEntry.path().stem().string();
                     const std::string texPath = fileEntry.path().string();
+                    if (texType == "factions")
+                    {
+                        // The order of the files is not defined
+                        factionLogos.insert(
+                            std::ranges::lower_bound(factionLogos, texName),
+                            texName);
+                    }
 #ifdef CLIENT
                     gfx::TextureHandle texHandle = loadTextureClient(
                         ptrHandles, texName, texType, texPath);
-                    resourceMap.addTexture(texName, MappedTexture(texHandle));
+                    resourceMap.addTexture(
+                        texName,
+                        MappedTexture{.texHandle = texHandle, .path = texPath});
 #endif
 #ifdef SERVER
                     resourceMap.addTexture(texName, MappedTexture());

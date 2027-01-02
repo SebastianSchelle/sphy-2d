@@ -40,7 +40,9 @@ ecs::EntityId spawn(const gobj::ShipRecipeHandle handle,
         return ecs::EntityId::Invalid();
     }
     auto reg = params.sector->getRegistry()->getRegistry();
+    reg->emplace_or_replace<ecs::AssetId>(slot->entity, recipe->name);
     ShipHull::updateStats(params.ptrHandle, reg, slot->entity);
+    ShipHull::setFuel(ptr, reg, slot->entity, ptr->fuelInitial);
 
     // Place at desired pos
     Transform::position(reg, slot->entity, params.pos, params.rot);

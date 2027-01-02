@@ -96,13 +96,23 @@ struct HullState
 };
 
 /**
- * A ship was destroyed and is a wreck from now on, see ecs::wreck. Sent again
- * with a short duration if the wreck itself is destroyed. Sent to all clients.
+ * A ship was destroyed and is a wreck from now on, see ecs::wreck. Sent to all
+ * clients.
  */
 struct ShipWrecked
 {
     ecs::EntityId entity;
     float duration;  // until the wreck is removed [s]
+};
+
+/**
+ * A wreck was damaged or salvaged, sent in small steps. At 0 it falls apart and
+ * is removed a moment later. Sent to all clients.
+ */
+struct WreckState
+{
+    ecs::EntityId entity;
+    float health;  // 0..1, see ecs::Wreck
 };
 
 /** The index is the type sent to the client, only append */
@@ -114,7 +124,8 @@ using Data = std::variant<ProjectileHit,
                           BeamStop,
                           Collision,
                           HullState,
-                          ShipWrecked>;
+                          ShipWrecked,
+                          WreckState>;
 
 struct Event
 {
@@ -196,6 +207,12 @@ EXT_DES(HullState, SER_EVENT_HULL_STATE)
     S4b(o.duration);
 EXT_SER(ShipWrecked, SER_EVENT_SHIP_WRECKED)
 EXT_DES(ShipWrecked, SER_EVENT_SHIP_WRECKED)
+
+#define SER_EVENT_WRECK_STATE                                                  \
+    SOBJ(o.entity);                                                            \
+    S4b(o.health);
+EXT_SER(WreckState, SER_EVENT_WRECK_STATE)
+EXT_DES(WreckState, SER_EVENT_WRECK_STATE)
 
 template <typename S> void writeEvent(S& ser, const Event& ev)
 {

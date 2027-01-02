@@ -1,6 +1,7 @@
 #include "aabb-tree.hpp"
 #include "asteroid-mining.hpp"
 #include "coll-solver.hpp"
+#include "comp-phy.hpp"
 #include <gtest/gtest.h>
 #include <random>
 
@@ -91,6 +92,72 @@ TEST(Sat, ConvexHull)
     EXPECT_FLOAT_EQ(sat2d::convexPolygonArea(hull), 16.0f);
     EXPECT_TRUE(sat2d::pointInConvex({2, 3.5f}, hull));
     EXPECT_FALSE(sat2d::pointInConvex({2, 4.1f}, hull));
+}
+
+/** Like a U, open to the top: 20 m wide with walls of 4 m */
+static gobj::Collider cave()
+{
+    gobj::Collider collider;
+    collider.parts = {
+        box({0, -8}, {10, 2}), box({-8, 0}, {2, 10}), box({8, 0}, {2, 10})};
+    Poly all;
+    for (const auto& part : collider.parts)
+    {
+        all.insert(all.end(), part.begin(), part.end());
+    }
+    collider.vertices = sat2d::convexHull(all);
+    return collider;
+}
+
+static std::optional<Contact>
+touch(const gobj::Collider& a, const gobj::Collider& b, vec2 pos)
+{
+    return collideCollidersWorld(
+        {}, &a, {{5, 7}, 0}, {}, {}, &b, {vec2(5, 7) + pos, 0}, {});
+}
+
+TEST(ColliderParts, OtherCanBeInsideOfDent)
+{
+    const auto shape = cave();
+    gobj::Collider small;
+    small.vertices = box({0, 0}, {2, 2});
+    small.parts = {small.vertices};
+    EXPECT_FALSE(touch(shape, small, {0, 0}));
+    EXPECT_FALSE(touch(small, shape, {0, 0}));
+    // At the wall and at the ground of the dent
+    auto contact = touch(shape, small, {4.5f, 0});
+    ASSERT_TRUE(contact);
+    EXPECT_NEAR(contact->normal.x, -1.0f, 1e-5f);
+    EXPECT_NEAR(contact->penetration, 0.5f, 1e-4f);
+    contact = touch(shape, small, {0, -4.3f});
+    ASSERT_TRUE(contact);
+    EXPECT_NEAR(contact->normal.y, 1.0f, 1e-5f);
+    // Outside, next to the seam of two parts: not along the surface
+    contact = touch(shape, small, {-9.9f, -11.5f});
+    ASSERT_TRUE(contact);
+    EXPECT_NEAR(contact->normal.y, -1.0f, 1e-5f);
+}
+
+TEST(ColliderParts, PointAndRay)
+{
+    const auto shape = cave();
+    EXPECT_FALSE(sat2d::pointInParts({0, 0}, shape.vertices, shape.parts));
+    EXPECT_TRUE(sat2d::pointInParts({7, 0}, shape.vertices, shape.parts));
+    float time;
+    vec2 point;
+    // Through the opening to the ground
+    ASSERT_TRUE(sat2d::rayVsParts(
+        {0, 20}, {0, -1}, 100, shape.vertices, shape.parts, time, point));
+    EXPECT_NEAR(point.y, -6.0f, 1e-4f);
+    // The nearest wall, independent of the order
+    ASSERT_TRUE(sat2d::rayVsParts(
+        {20, 2}, {-1, 0}, 100, shape.vertices, shape.parts, time, point));
+    EXPECT_NEAR(time, 10.0f, 1e-4f);
+    ASSERT_TRUE(sat2d::rayVsParts(
+        {-20, 2}, {1, 0}, 100, shape.vertices, shape.parts, time, point));
+    EXPECT_NEAR(time, 10.0f, 1e-4f);
+    EXPECT_FALSE(sat2d::rayVsParts(
+        {0, 20}, {0, -1}, 25, shape.vertices, shape.parts, time, point));
 }
 
 TEST(ContactPoints, EdgeAndCorner)

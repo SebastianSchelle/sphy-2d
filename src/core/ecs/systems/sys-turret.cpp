@@ -1,6 +1,9 @@
 #include "sys-turret.hpp"
+#include "comp-collect-filter.hpp"
 #include "comp-ident.hpp"
 #include "comp-phy.hpp"
+#include "comp-storage.hpp"
+#include "comp-struct.hpp"
 #include "comp-turret.hpp"
 #include "entt/entity/fwd.hpp"
 #include "glm/geometric.hpp"
@@ -31,14 +34,13 @@ static inline float aimToTarget(const Transform& trSelf, const vec2& tgtPos)
     return tgtAngle;
 }
 
-static inline float gotoAngle(gobj::mdata::Turret& libTurretData,
-                              float& currentAngle,
-                              float tgtAngle,
-                              float dt)
+static inline float
+gotoAngle(float rotSpeed, const Turret& turret, float tgtAngle, float dt)
 {
-    const float maxStep = libTurretData.rotSpeed * dt;
-    const float min = libTurretData.minAngle;
-    const float max = libTurretData.maxAngle;
+    const float maxStep = rotSpeed * dt;
+    const float currentAngle = turret.currentAngle;
+    const float min = turret.minAngle;
+    const float max = turret.maxAngle;
     if (smath::isFullCircle(min, max))
     {
         const float delta = smath::angleError(tgtAngle, currentAngle);
@@ -113,6 +115,18 @@ inline GenericHandle getParentFaction(ecs::PtrHandle* ptrHandle,
                : GenericHandle::Invalid();
 }
 
+/** nullptr if the ship collects everything */
+inline const CollectFilter* getParentFilter(ecs::PtrHandle* ptrHandle,
+                                            world::Sector* sector,
+                                            const ecs::EntityId& parent)
+{
+    const auto slot = ptrHandle->registryMapping->getEntity(parent);
+    return slot && slot->sectorId == sector->getId()
+               ? sector->getRegistry()->getRegistry()->try_get<CollectFilter>(
+                     slot->entity)
+               : nullptr;
+}
+
 std::optional<float> calcTurretAimAngle(PtrHandle* ptrHandle,
                                         entt::registry* reg,
                                         const gobj::mdata::Turret& turretData,
@@ -157,9 +171,9 @@ static std::optional<float> calcShotHitTime(const entt::registry& reg,
     {
         return std::nullopt;
     }
-    const auto* vertices =
-        collider->getVertices(&ptrHandle->modManager->getColliderLib());
-    if (!vertices)
+    const auto* def =
+        collider->getColliderDef(&ptrHandle->modManager->getColliderLib());
+    if (!def)
     {
         return std::nullopt;
     }
@@ -169,8 +183,13 @@ static std::optional<float> calcShotHitTime(const entt::registry& reg,
     const vec2 localVel = smath::rotateVec2(shotVel, -trCache->s, trCache->c);
     float time;
     vec2 point;
-    if (!sat2d::rayVsConvex(
-            localOrigin, localVel, maxTime, *vertices, time, point))
+    if (!sat2d::rayVsParts(localOrigin,
+                           localVel,
+                           maxTime,
+                           def->vertices,
+                           def->parts,
+                           time,
+                           point))
     {
         return std::nullopt;
     }
@@ -273,6 +292,13 @@ bool isLineOfFireFree(PtrHandle* ptrHandle,
     return isFree;
 }
 
+/** False if it still has to turn, or if the limits prevent aiming */
+static bool isAimed(const Turret& turret, float tgtAngle)
+{
+    return fabsf(smath::angleError(tgtAngle, turret.currentAngle))
+           < kAngleErrorThreshold;
+}
+
 /** Projectile turrets only shoot if they are reloaded */
 static bool isReadyToFire(const Turret& turret)
 {
@@ -297,6 +323,8 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
             {
                 gobj::mdata::Turret libTurretData =
                     std::get<gobj::mdata::Turret>(moduleItem->data);
+                // The player holds the trigger, but it may still have to turn
+                bool waitsForAim = false;
                 // Turret rotation
                 switch (turret.aimMode)
                 {
@@ -304,10 +332,8 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                     {
                         Turret::AngleData& angleData =
                             std::get<Turret::AngleData>(turret.aimData);
-                        turret.currentAngle =
-                            smath::angleLimit(angleData.angle,
-                                              libTurretData.minAngle,
-                                              libTurretData.maxAngle);
+                        turret.currentAngle = smath::angleLimit(
+                            angleData.angle, turret.minAngle, turret.maxAngle);
                     }
                     break;
                     case Turret::AimMode::Player:
@@ -318,7 +344,8 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                         const vec2 tgtPos = pointData.pos;
                         const float tgtAngle = aimToTarget(transform, tgtPos);
                         turret.currentAngle = gotoAngle(
-                            libTurretData, turret.currentAngle, tgtAngle, dt);
+                            libTurretData.rotSpeed, turret, tgtAngle, dt);
+                        waitsForAim = !isAimed(turret, tgtAngle);
                     }
                     break;
                     case Turret::AimMode::Entity:
@@ -342,19 +369,12 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                         if (aimAngle)
                         {
                             const float tgtAngle = *aimAngle;
-                            turret.currentAngle = gotoAngle(libTurretData,
-                                                            turret.currentAngle,
-                                                            tgtAngle,
-                                                            dt);
+                            turret.currentAngle = gotoAngle(
+                                libTurretData.rotSpeed, turret, tgtAngle, dt);
                             switch (turret.fireMode)
                             {
                                 case Turret::FireMode::AutoAngle:
-                                    // Compares the unrestricted angle: no
-                                    // firing if the limits prevent aiming
-                                    turret.isFiring =
-                                        fabsf(smath::angleError(
-                                            tgtAngle, turret.currentAngle))
-                                        < kAngleErrorThreshold;
+                                    turret.isFiring = isAimed(turret, tgtAngle);
                                     // Others could be in the way by now
                                     if (turret.isFiring
                                         && isReadyToFire(turret))
@@ -394,7 +414,7 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                             ballisticData.reloadTimer -= dt;
                         }
                         else if (turret.fireMode != Turret::FireMode::None
-                                 && turret.isFiring)
+                                 && turret.isFiring && !waitsForAim)
                         {
                             const gobj::Projectile* proj =
                                 ptrHandle->modManager->getProjectileLib()
@@ -406,13 +426,20 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
                             ballisticData.reloadTimer =
                                 projectileData.reloadTime;
 
+                            // One barrel after the other
+                            const auto& barrels = libTurretData.barrelExits;
+                            const vec2 barrel =
+                                barrels[ballisticData.barrel % barrels.size()];
+                            ballisticData.barrel = static_cast<uint8_t>(
+                                (ballisticData.barrel + 1) % barrels.size());
+
                             vec2 exit;
                             float rot;
                             vec2 vel;
                             calcExitNDir(transform,
                                          turret,
                                          projectileData.exitSpeed,
-                                         libTurretData.barrelExits[0],
+                                         barrel,
                                          exit,
                                          rot,
                                          vel);
@@ -454,7 +481,7 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
 
                         const bool fire =
                             turret.fireMode != Turret::FireMode::None
-                            && turret.isFiring;
+                            && turret.isFiring && !waitsForAim;
                         const bool wasFiring = laserState.charge.firing;
                         if (laserState.charge.update(
                                 fire, laserData.onTime, laserData.offTime, dt))
@@ -526,6 +553,128 @@ void sysTurretImpl(world::Sector* sector, const float dt, PtrHandle* ptrHandle)
 }
 
 
+/** @return true if the beam is used for it */
+static bool pushItem(PtrHandle* ptrHandle,
+                     world::Sector* sector,
+                     Collector& collector,
+                     const Module& module,
+                     const Transform& transform)
+{
+    auto& push = collector.push;
+    if (push.quantity == 0)
+    {
+        return false;
+    }
+    auto* reg = sector->getRegistry()->getRegistry();
+    const long now = ptrHandle->simTime;
+    const auto release = [&]()
+    {
+        sector->beamPool.destroyObject(collector.beamHandle);
+        collector.beamHandle = GenericHandle32::Invalid();
+        collector.currTarget = GenericHandle32::Invalid();
+    };
+    const auto findLocal = [&](const EntityId& id) -> entt::entity
+    {
+        const auto slot = ptrHandle->registryMapping->getEntity(id);
+        return slot && slot->sectorId == sector->getId()
+                   ? slot->entity
+                   : entt::entity(entt::null);
+    };
+    const auto parent = findLocal(module.parent);
+    const auto target = findLocal(push.target);
+    const auto* targetTr =
+        target != entt::null ? reg->try_get<Transform>(target) : nullptr;
+    const auto* targetHull =
+        target != entt::null ? reg->try_get<Hull>(target) : nullptr;
+    const auto* moduleItem = ptrHandle->modManager->getModuleLib().getItem(
+        gobj::ModuleHandle(module.moduleHandle));
+    const auto* data =
+        moduleItem ? std::get_if<gobj::mdata::Collector>(&moduleItem->data)
+                   : nullptr;
+    const auto* beamData =
+        data ? ptrHandle->modManager->getBeamLib().getItem(data->beam)
+             : nullptr;
+    auto* item = push.started ? sector->itemPool.getObject(collector.currTarget)
+                              : nullptr;
+    // Else it is the item of another ship, see sysCollector
+    const bool isOwn = item && item->claim.grabbedBy == module.parent
+                       && item->claim.isDeliveredTo(push.target, now);
+    const bool possible = parent != entt::null && targetTr && targetHull
+                          && targetHull->hp > 0.0f && beamData;
+    const auto inRange = [&](const vec2& pos)
+    { return glm::distance(pos, transform.pos) <= beamData->range; };
+    if (!possible
+        || (push.started && (!isOwn || !inRange(item->transform.pos))))
+    {
+        if (isOwn)
+        {
+            item->claim.endDelivery();
+        }
+        if (push.started)
+        {
+            release();  // delivered or lost
+        }
+        push = {};
+        return true;
+    }
+    if (!push.started)
+    {
+        auto* storage = reg->try_get<Storage>(parent);
+        const gobj::ItemHandle handle(push.item);
+        const auto* itemData =
+            ptrHandle->modManager->getItemLib().getItem(handle);
+        const uint32_t quantity =
+            storage && itemData && inRange(targetTr->pos)
+                ? storage->removeItem(handle, *itemData, push.quantity)
+                : 0;
+        if (quantity == 0)
+        {
+            push = {};
+            return true;
+        }
+        release();  // it may have pulled something
+        opool::ItemClaim claim;
+        claim.reserve(
+            getFaction(*reg, parent), now, ptrHandle->itemReservation);
+        claim.grab(module.parent, now);
+        claim.deliver(push.target, now);
+        collector.currTarget =
+            sector
+                ->spawnOpool<opool::Item>(
+                    ptrHandle,
+                    opool::Item{.transform = {transform.pos, transform.rot},
+                                .item = handle,
+                                .quantity = quantity,
+                                .vel = vec2(0.0f),
+                                .collExcept = module.parent,
+                                .lifetimeMax = ptrHandle->itemLifetime,
+                                .claim = claim})
+                .toGenericHandle();
+        collector.beamHandle =
+            sector
+                ->spawnOpool<opool::Beam>(ptrHandle,
+                                          opool::Beam{.origin = transform,
+                                                      .point2 = transform.pos,
+                                                      .beam = data->beam})
+                .toGenericHandle();
+        push.quantity = quantity;
+        push.started = true;
+        return true;
+    }
+    item->claim.grab(module.parent, now);
+    item->claim.deliver(push.target, now);
+    const auto* body = reg->try_get<PhysicsBody>(target);
+    const vec2 diff = targetTr->pos - item->transform.pos;
+    item->vel = (body ? body->vel : vec2(0.0f))
+                + diff / std::max(glm::length(diff), 1e-3f) * data->spd;
+    if (auto* beam = sector->beamPool.getObject(collector.beamHandle))
+    {
+        beam->origin.pos = transform.pos;
+        beam->point2 = item->transform.pos;
+    }
+    return true;
+}
+
 void sysCollectorImpl(world::Sector* sector,
                       const float dt,
                       PtrHandle* ptrHandle)
@@ -538,16 +687,22 @@ void sysCollectorImpl(world::Sector* sector,
                                      auto& transform,
                                      auto& sectorId)
         {
-            if (!collector.en)
+            if (!collector.en
+                || pushItem(ptrHandle, sector, collector, module, transform))
             {
                 return;
             }
+            const auto* filter =
+                getParentFilter(ptrHandle, sector, module.parent);
             if (collector.currTarget != GenericHandle32::Invalid())
             {
                 auto* item = sector->itemPool.getObject(collector.currTarget);
                 // Else it is the item of another ship: after a change of the
                 // sector the handle belongs to the wrong pool
-                if (item && item->claim.grabbedBy == module.parent)
+                if (item && item->claim.grabbedBy == module.parent
+                    && (!filter
+                        || (filter->beam
+                            && filter->accepts(item->item.toGenericHandle()))))
                 {
                     gobj::ModuleHandle moduleHandle = module.moduleHandle;
                     gobj::Module* moduleItem =
@@ -599,6 +754,10 @@ void sysCollectorImpl(world::Sector* sector,
                     return;
                 }
                 collector.counter = 50;
+                if (filter && !filter->beam)
+                {
+                    return;
+                }
                 gobj::ModuleHandle moduleHandle = module.moduleHandle;
                 gobj::Module* moduleItem =
                     ptrHandle->modManager->getModuleLib().getItem(moduleHandle);
@@ -643,6 +802,7 @@ void sysCollectorImpl(world::Sector* sector,
                          &beam,
                          &module,
                          &faction,
+                         filter,
                          now,
                          &dist2,
                          &selectedItemHandle,
@@ -654,6 +814,9 @@ void sysCollectorImpl(world::Sector* sector,
                                 auto item = sector->itemPool.getObject(ih);
                                 // Also not by two beams of the same ship
                                 if (item && !item->claim.isGrabbed(now)
+                                    && (!filter
+                                        || filter->accepts(
+                                            item->item.toGenericHandle()))
                                     && item->claim.canCollect(
                                         module.parent, faction, now))
                                 {

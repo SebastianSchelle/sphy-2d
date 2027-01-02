@@ -9,9 +9,16 @@
 namespace gobj
 {
 
+/**
+ * Shape of an object: one or more convex parts, they can overlap. Shapes with
+ * dents are made of several parts.
+ */
 struct Collider
 {
+    // Convex hull of all parts. For sizes and bounding boxes, and to sort out
+    // most of the collisions before the parts are checked
     vector<vec2> vertices;
+    vector<vector<vec2>> parts;
     float restitution = 0.5f;
 
     static Collider fromYaml(const YAML::Node& node,

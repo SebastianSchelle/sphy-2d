@@ -8,9 +8,12 @@
 #include <task-attack.hpp>
 #include <task-basic.hpp>
 #include <task-collect.hpp>
+#include <task-defend.hpp>
 #include <task-escort.hpp>
 #include <task-hunt.hpp>
 #include <task-mine.hpp>
+#include <task-salvage.hpp>
+#include <task-support.hpp>
 #include <task-turret.hpp>
 #include <task.hpp>
 
@@ -27,10 +30,19 @@ using TaskData = std::variant<Idle,
                               CollectItem,
                               Follow,
                               Attack,
+                              Defend,
+                              Flee,
                               Hunt,
                               Escort,
                               SectorMine,
+                              Mine,
+                              SectorSalvage,
+                              Salvage,
                               SectorCollect,
+                              SectorRepair,
+                              Repair,
+                              SectorResupply,
+                              Resupply,
                               DebugLog,
                               Turret>;
 }  // namespace taskdata
@@ -52,6 +64,15 @@ class TaskStack
     taskdata::TaskData* getCurrentTask()
     {
         return tasks.empty() ? nullptr : &tasks.back();
+    }
+    /** Without the default task if it is not started yet. Last one: current */
+    const vector<taskdata::TaskData>& getTasks() const
+    {
+        return tasks;
+    }
+    const taskdata::TaskData& getDefaultTask() const
+    {
+        return defaultTask;
     }
     /**
      * In the order of execution, the current one first. The default task is the

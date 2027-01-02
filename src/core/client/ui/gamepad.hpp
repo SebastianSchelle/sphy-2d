@@ -38,7 +38,12 @@ class Gamepad
                  UserInput& userInput,
                  InputEvent::Environment environment);
 
-    /** Any button is pressed or a stick is out of its deadband */
+    /**
+     * Any button is pressed or a stick was moved in the last update.
+     *
+     * A constant offset does not count: worn sticks do not return to the
+     * center and would take the control from the mouse all the time.
+     */
     bool isUsed() const;
 
     /** Without the deadbands, the remaining range is scaled to 0..1 */
@@ -68,6 +73,9 @@ class Gamepad
     InputEvent::Environment lastEnvironment = InputEvent::Environment::General;
     std::array<bool, size_t(GamepadInput::Count)> buttons{};
     std::array<float, size_t(GamepadStickAxis::Count)> axes{};
+    // Position at the last detected movement
+    std::array<float, size_t(GamepadStickAxis::Count)> lastMovedAxes{};
+    bool sticksMoved = false;
 };
 
 }  // namespace ui

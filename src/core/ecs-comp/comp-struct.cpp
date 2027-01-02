@@ -19,9 +19,6 @@ namespace ecs
 
 #ifdef SERVER
 
-namespace
-{
-
 gobj::ItemHandle
 pickCompositionItem(const gobj::AsteroidComposition& composition)
 {
@@ -58,8 +55,6 @@ pickCompositionItem(const gobj::AsteroidComposition& composition)
     return gobj::ItemHandle::Invalid();
 }
 
-}  // namespace
-
 void Asteroid::damage(PtrHandle* ptrHandle,
                       float dmg,
                       std::function<void(gobj::ItemHandle handle,
@@ -83,9 +78,10 @@ void Asteroid::damage(PtrHandle* ptrHandle,
             {
                 const gobj::ItemHandle itemHandle =
                     pickCompositionItem(fragment.composition);
-                if (itemHandle.isValid())
+                if (const auto* item =
+                        ptrHandle->modManager->getItemLib().getItem(itemHandle))
                 {
-                    harvestCallback(itemHandle, 10);
+                    harvestCallback(itemHandle, item->harvestAmount);
                 }
             }
             break;

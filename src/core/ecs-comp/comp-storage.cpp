@@ -27,7 +27,8 @@ void Storage::updateStatsFromEntity(entt::entity entity,
                                    gobj::ItemStorageType::NumStorageTypes);
                  i++)
             {
-                cargo[i].capacity = hullData->volume[i];
+                cargo[i].capacity =
+                    hullData->volume[i] * ptrHandle->volumeMultiplier;
             }
         }
         else
@@ -119,6 +120,34 @@ uint32_t Storage::tryAddItem(const gobj::ItemHandle& itemHandle,
     }
     cargo[static_cast<size_t>(storageType)].used += quantityToAdd * item.volume;
     return quantityToAdd;
+}
+
+uint32_t Storage::removeItem(const gobj::ItemHandle& itemHandle,
+                             const gobj::Item& item,
+                             uint32_t quantity)
+{
+    const auto it =
+        std::find_if(slots.begin(),
+                     slots.end(),
+                     [&itemHandle](const StorageSlot& slot)
+                     {
+                         return gobj::ItemHandle(slot.itemHandle).value()
+                                == itemHandle.value();
+                     });
+    if (it == slots.end()
+        || item.storageType >= gobj::ItemStorageType::NumStorageTypes)
+    {
+        return 0;
+    }
+    const uint32_t removed = std::min(it->quantity, quantity);
+    it->quantity -= removed;
+    if (it->quantity == 0)
+    {
+        slots.erase(it);
+    }
+    auto& used = cargo[static_cast<size_t>(item.storageType)].used;
+    used = std::max(0.0f, used - float(removed) * item.volume);
+    return removed;
 }
 #endif
 

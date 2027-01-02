@@ -6,7 +6,8 @@
 #include "task-basic.hpp"
 #include <comp-ident.hpp>
 #include <components/comp-phy.hpp>
-
+#include <turret-groups.hpp>
+#include <turret-tool.hpp>
 
 
 namespace sphys
@@ -707,9 +708,10 @@ ecs::EntityId EntitySpawner::spawnModule(ecs::EntityId parent,
     entt::entity ent = spawn.entity();
     addTextures(ent, module->textures);
     placeInSector(spawn.id(), ent, sectorId->id, {{0.0f, 0.0f}, 0.0f});
+    const auto mount = module->calcMount(slot);
     addAnchorFixed(
         ent,
-        ecs::AnchorFixed{.pos = slot.pos, .rot = slot.rot, .ref = parent});
+        ecs::AnchorFixed{.pos = mount.pos, .rot = mount.rot, .ref = parent});
     addModule(ent,
               ecs::Module{moduleHandle.toGenericHandle(),
                           parent.toGenericHandle32()});
@@ -734,8 +736,11 @@ ecs::EntityId EntitySpawner::spawnModule(ecs::EntityId parent,
                         .data = ecs::Turret::fromGobjTurretData(libTurretData),
                         .currentAngle = 0.0f,
                         .isFiring = false,
+                        .minAngle = slot.minAngle,
+                        .maxAngle = slot.maxAngle,
                     },
-                    ai::taskdata::Turret{ai::taskdata::Turret::Mode::Mine,
+                    ai::taskdata::Turret{ai::turretgroups::getDefaultMode(
+                                             modManager_, libTurretData),
                                          ai::taskdata::Turret::ConfigMine{}}))
             {
                 LG_E("Failed to add turret component");

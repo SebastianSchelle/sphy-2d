@@ -20,6 +20,7 @@ struct Button
     string args = "";
     string label = "Btn0";
     string tooltip = "";
+    string icon = "";  // only for holoiconbutton
     bool disabled = false;
     OnClickClb onClick = nullptr;
 
@@ -31,6 +32,7 @@ struct Button
             handle.RegisterMember("args", &Button::args);
             handle.RegisterMember("label", &Button::label);
             handle.RegisterMember("tooltip", &Button::tooltip);
+            handle.RegisterMember("icon", &Button::icon);
             handle.RegisterMember("disabled", &Button::disabled);
         }
     }
@@ -54,6 +56,40 @@ struct Checkbox
             handle.RegisterMember("tooltip", &Checkbox::tooltip);
             handle.RegisterMember("checked", &Checkbox::checked);
             handle.RegisterMember("disabled", &Checkbox::disabled);
+        }
+    }
+};
+
+struct SelectOption
+{
+    string value;
+    string label;
+};
+
+/** Dropdown list, the value is the one of the selected option */
+struct Select
+{
+    string id;
+    string tooltip;
+    string value;
+    vector<SelectOption> options;
+    bool disabled = false;
+
+    static void RegisterType(Rml::DataModelConstructor& constructor)
+    {
+        if (auto handle = constructor.RegisterStruct<SelectOption>())
+        {
+            handle.RegisterMember("value", &SelectOption::value);
+            handle.RegisterMember("label", &SelectOption::label);
+        }
+        constructor.RegisterArray<vector<SelectOption>>();
+        if (auto handle = constructor.RegisterStruct<Select>())
+        {
+            handle.RegisterMember("id", &Select::id);
+            handle.RegisterMember("tooltip", &Select::tooltip);
+            handle.RegisterMember("value", &Select::value);
+            handle.RegisterMember("options", &Select::options);
+            handle.RegisterMember("disabled", &Select::disabled);
         }
     }
 };

@@ -172,6 +172,10 @@ bool RenderEngine::initPre()
     }
 
     starParallax.setSpeed(CFG_FLOAT(config, 0.12f, "gfx", "star-parallax"));
+    distantAsteroids = std::clamp(
+        CFG_FLOAT(config, 1.0f, "gfx", "distant-asteroids"), 0.0f, 2.0f);
+    distantAsteroidsSize = std::max(
+        CFG_FLOAT(config, 90000.0f, "gfx", "distant-asteroids-size"), 1000.0f);
     spaceDustStrength =
         std::clamp(CFG_FLOAT(config, 1.0f, "gfx", "space-dust"), 0.0f, 2.0f);
     spaceDustSize =
@@ -257,6 +261,12 @@ bool RenderEngine::initPre()
                                 3 * SpaceDust::kVec4PerLayer);
     }
 
+    if (!bgfx::isValid(u_rocks))
+    {
+        u_rocks = bgfx::createUniform(
+            "u_rocks", bgfx::UniformType::Vec4, DistantAsteroids::kNumVec4);
+    }
+
     if (!bgfx::isValid(u_grid))
     {
         u_grid = bgfx::createUniform("u_grid", bgfx::UniformType::Vec4);
@@ -333,9 +343,10 @@ bool RenderEngine::initPost()
         shutdown();
     }
     if (!getShaderHandle("dustback").isValid()
-        || !getShaderHandle("dustfront").isValid())
+        || !getShaderHandle("dustfront").isValid()
+        || !getShaderHandle("asteroidsback").isValid())
     {
-        LG_E("Could not load space dust shaders");
+        LG_E("Could not load space dust or distant asteroid shaders");
         shutdown();
     }
     return true;
@@ -808,6 +819,11 @@ void RenderEngine::cleanupAll()
         bgfx::destroy(u_dust);
         u_dust = BGFX_INVALID_HANDLE;
     }
+    if (bgfx::isValid(u_rocks))
+    {
+        bgfx::destroy(u_rocks);
+        u_rocks = BGFX_INVALID_HANDLE;
+    }
     if (bgfx::isValid(u_grid))
     {
         bgfx::destroy(u_grid);
@@ -896,6 +912,8 @@ void RenderEngine::startFrame()
     currTex = BGFX_INVALID_HANDLE;
     trsVertCnt = 0;
     trsIndCnt = 0;
+    trsIndStart = 0;
+    trsLayoutHash = 0;
     currShader = ShaderHandle::Invalid();
     currState = 0;
 
@@ -924,6 +942,30 @@ void RenderEngine::endFrame()
 {
     changeRenderState(RenderState::Idle);
     bgfx::frame();
+}
+
+void RenderEngine::drawDistantAsteroids()
+{
+    const auto shader = getShaderHandle("asteroidsback");
+    const vec2 halfView =
+        screenToWorldRel({1.0f, 1.0f}) - screenToWorldRel({0.0f, 0.0f});
+    const auto uniform = DistantAsteroids::calc(cameraGlobal,
+                                                halfView,
+                                                metersPerPixel,
+                                                distantAsteroids,
+                                                distantAsteroidsSize);
+    if (!shader.isValid() || uniform.view.z <= 0.0f)
+    {
+        return;
+    }
+    changeRenderState(RenderState::DrawFullScreenTriangles);
+    bgfx::setUniform(u_rocks, &uniform, DistantAsteroids::kNumVec4);
+    bgfx::setVertexBuffer(0, vbhFullScreenTriangles);
+    bgfx::setIndexBuffer(ibhFullScreenTriangles);
+    bgfx::setState(BGFX_STATE_WRITE_RGB
+                   | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
+                                           BGFX_STATE_BLEND_INV_SRC_ALPHA));
+    bgfx::submit(kWorldView, compiledShaderLib.getItem(shader)->getHandle());
 }
 
 void RenderEngine::drawSpaceDust(bool front)
@@ -1066,14 +1108,17 @@ void RenderEngine::enqueueShape(float shapeType,
     uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A
                      | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_SRC_ALPHA,
                                              BGFX_STATE_BLEND_INV_SRC_ALPHA);
-    prepareTransient(RenderState::DrawTransient,
-                     viewId,
-                     BGFX_INVALID_HANDLE,
-                     shaderHandleShapes,
-                     PosColorShapeVertex::ms_decl,
-                     state,
-                     6,
-                     4);
+    if (!prepareTransient(RenderState::DrawTransient,
+                          viewId,
+                          BGFX_INVALID_HANDLE,
+                          shaderHandleShapes,
+                          PosColorShapeVertex::ms_decl,
+                          state,
+                          6,
+                          4))
+    {
+        return;
+    }
 
     float thicknessX = 2.0f * thickness / size.x;
     float thicknessY = 2.0f * thickness / size.y;
@@ -1157,14 +1202,17 @@ void RenderEngine::queueSpine(const SpineDrawCommand& cmd,
         }
     }
     const bgfx::TextureHandle arrayHandle = texture->getTexIdent().texHandle;
-    prepareTransient(RenderState::DrawTransient,
-                     viewId,
-                     arrayHandle,
-                     shaderHandleSpine,
-                     VertexSpine::ms_decl,
-                     state,
-                     cmd.numIndices,
-                     cmd.numVertices);
+    if (!prepareTransient(RenderState::DrawTransient,
+                          viewId,
+                          arrayHandle,
+                          shaderHandleSpine,
+                          VertexSpine::ms_decl,
+                          state,
+                          cmd.numIndices,
+                          cmd.numVertices))
+    {
+        return;
+    }
 
     const float x = texture->getRelBounds().x;
     const float y = texture->getRelBounds().y;
@@ -1265,18 +1313,21 @@ void RenderEngine::drawBeam(const glm::vec2& start,
     const float power =
         4.0f * std::sqrt(alpha) * std::pow(width / drawWidth, 0.4f);
 
-    prepareTransient(
-        RenderState::DrawTransient,
-        kWorldView,
-        BGFX_INVALID_HANDLE,
-        shaderHandleBeam,
-        BeamVertex::ms_decl,
-        // Adds light, but bright areas do not become a flat color
-        BGFX_STATE_WRITE_RGB
-            | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
-                                    BGFX_STATE_BLEND_INV_SRC_COLOR),
-        6,
-        4);
+    if (!prepareTransient(
+            RenderState::DrawTransient,
+            kWorldView,
+            BGFX_INVALID_HANDLE,
+            shaderHandleBeam,
+            BeamVertex::ms_decl,
+            // Adds light, but bright areas do not become a flat color
+            BGFX_STATE_WRITE_RGB
+                | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
+                                        BGFX_STATE_BLEND_INV_SRC_COLOR),
+            6,
+            4))
+    {
+        return;
+    }
 
     const vec2 dir = (end - start) / length;
     const vec2 side = vec2(-dir.y, dir.x);
@@ -1328,17 +1379,20 @@ void RenderEngine::drawSelectionFrame(const SelectionFrame& frame)
             return;
         }
     }
-    prepareTransient(
-        RenderState::DrawTransient,
-        kWorldView,
-        texture->getTexIdent().texHandle,
-        shaderHandleSelection,
-        SelectionVertex::ms_decl,
-        BGFX_STATE_WRITE_RGB
-            | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
-                                    BGFX_STATE_BLEND_INV_SRC_ALPHA),
-        6,
-        4);
+    if (!prepareTransient(
+            RenderState::DrawTransient,
+            kWorldView,
+            texture->getTexIdent().texHandle,
+            shaderHandleSelection,
+            SelectionVertex::ms_decl,
+            BGFX_STATE_WRITE_RGB
+                | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
+                                        BGFX_STATE_BLEND_INV_SRC_ALPHA),
+            6,
+            4))
+    {
+        return;
+    }
 
     const vec2 halfSize = glm::max(0.5f * frame.size * worldZoom + padding,
                                    vec2(minHalfSize, minHalfSize));
@@ -1395,17 +1449,20 @@ void RenderEngine::drawCrosshair(const vec2& pos,
     {
         return;
     }
-    prepareTransient(
-        RenderState::DrawTransient,
-        kWorldView,
-        texture->getTexIdent().texHandle,
-        shaderHandleCrosshair,
-        SelectionVertex::ms_decl,
-        BGFX_STATE_WRITE_RGB
-            | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
-                                    BGFX_STATE_BLEND_INV_SRC_ALPHA),
-        6,
-        4);
+    if (!prepareTransient(
+            RenderState::DrawTransient,
+            kWorldView,
+            texture->getTexIdent().texHandle,
+            shaderHandleCrosshair,
+            SelectionVertex::ms_decl,
+            BGFX_STATE_WRITE_RGB
+                | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_ONE,
+                                        BGFX_STATE_BLEND_INV_SRC_ALPHA),
+            6,
+            4))
+    {
+        return;
+    }
     auto* vertices = (SelectionVertex*)tvbGen.data;
     auto* indices = (uint16_t*)tibGen.data;
     const uint32_t vertexOffs = trsVertCnt;
@@ -1472,7 +1529,7 @@ tim::Timepoint RenderEngine::getStartTime() const
     return startTime;
 }
 
-void RenderEngine::prepareTransient(const RenderState rstate,
+bool RenderEngine::prepareTransient(const RenderState rstate,
                                     const bgfx::ViewId viewId,
                                     const bgfx::TextureHandle hTex,
                                     const ShaderHandle shader,
@@ -1481,50 +1538,66 @@ void RenderEngine::prepareTransient(const RenderState rstate,
                                     int numIdx,
                                     int numVert)
 {
-    if (changeRenderState(rstate))
+    const bool texChange = bgfx::isValid(hTex) && (currTex.idx != hTex.idx);
+    if (!changeRenderState(rstate)
+        && (currViewId != viewId || texChange || currShader != shader
+            || currState != state))
     {
-        allocateTransient(layout);
+        submitTransient();
     }
-    else
+    // The rest of the buffers is used by the next batches. A new one for each
+    // of them would soon exceed the limit for a frame.
+    if (trsLayoutHash != layout.m_hash
+        || trsVertCnt + numVert > MAX_TRS_VERTICES
+        || trsIndCnt + numIdx > MAX_TRS_INDICES)
     {
-        bool viewChanged = currViewId != viewId;
-        bool bufferOverflow = trsVertCnt + numVert >= MAX_TRS_VERTICES
-                              || trsIndCnt + numIdx >= MAX_TRS_INDICES;
-        bool texChange = bgfx::isValid(hTex) && (currTex.idx != hTex.idx);
-        bool shaderChanged = currShader != shader;
-        bool stateChanged = currState != state;
-        if (viewChanged || bufferOverflow || texChange || shaderChanged
-            || stateChanged)
+        submitTransient();
+        if (numVert > MAX_TRS_VERTICES || numIdx > MAX_TRS_INDICES
+            || !allocateTransient(layout))
         {
-            submitTransient();
-        }
-        if (trsIndCnt == 0)
-        {
-            allocateTransient(layout);
+            return false;
         }
     }
     currViewId = viewId;
     currTex = hTex;
     currShader = shader;
     currState = state;
+    return true;
 }
 
-void RenderEngine::allocateTransient(const bgfx::VertexLayout& layout)
+bool RenderEngine::allocateTransient(const bgfx::VertexLayout& layout)
 {
     trsVertCnt = 0;
     trsIndCnt = 0;
-
+    trsIndStart = 0;
+    trsLayoutHash = 0;
     if (bgfx::getAvailTransientVertexBuffer(MAX_TRS_VERTICES, layout)
-        && bgfx::getAvailTransientIndexBuffer(MAX_TRS_INDICES, false))
+            < MAX_TRS_VERTICES
+        || bgfx::getAvailTransientIndexBuffer(MAX_TRS_INDICES, false)
+               < MAX_TRS_INDICES)
     {
-        bgfx::allocTransientVertexBuffer(&tvbGen, MAX_TRS_VERTICES, layout);
-        bgfx::allocTransientIndexBuffer(&tibGen, MAX_TRS_INDICES, false);
+        warnBufferFull();
+        return false;
     }
+    bgfx::allocTransientVertexBuffer(&tvbGen, MAX_TRS_VERTICES, layout);
+    bgfx::allocTransientIndexBuffer(&tibGen, MAX_TRS_INDICES, false);
+    trsLayoutHash = layout.m_hash;
+    return true;
+}
+
+void RenderEngine::warnBufferFull()
+{
+    const long now = tim::nowU();
+    DO_PERIODIC_U_EXTNOW(
+        lastBufferWarning,
+        5 * TIM_1S,
+        now,
+        []() { LG_W("Too much to draw, some objects are missing"); });
 }
 
 void RenderEngine::submitTransient()
 {
-    if (trsIndCnt > 0)
+    if (trsIndCnt > trsIndStart)
     {
         if (currShader.isValid())
         {
@@ -1537,7 +1610,7 @@ void RenderEngine::submitTransient()
                 bgfx::setTexture(0, u_texArray, currTex, kTexRectSamplerFlags);
             }
             bgfx::setVertexBuffer(0, &tvbGen, 0, trsVertCnt);
-            bgfx::setIndexBuffer(&tibGen, 0, trsIndCnt);
+            bgfx::setIndexBuffer(&tibGen, trsIndStart, trsIndCnt - trsIndStart);
             bgfx::submit(currViewId,
                          compiledShaderLib.getItem(currShader)->getHandle());
         }
@@ -1545,8 +1618,7 @@ void RenderEngine::submitTransient()
         {
             LG_W("Invalid shader handle");
         }
-        trsIndCnt = 0;
-        trsVertCnt = 0;
+        trsIndStart = trsIndCnt;
     }
 }
 
@@ -1575,6 +1647,40 @@ void RenderEngine::queueTexRect(const glm::vec2& pos,
                  glm::vec2(0.0f));
 }
 
+/** Both are in one value, it is split by shader/ship */
+static glm::vec2 packShipDamage(const RenderEngine::ShipDamage& damage)
+{
+    constexpr float kRemovedSteps = 255.0f;
+    const float removed =
+        std::round(std::clamp(damage.removed, 0.0f, 1.0f) * kRemovedSteps);
+    return {damage.damage + 4.0f * removed, damage.seed};
+}
+
+void RenderEngine::queueShipLogo(const glm::vec2& hullPos,
+                                 float hullRot,
+                                 const glm::vec2& offset,
+                                 float rot,
+                                 float size,
+                                 TextureHandle textureHandle,
+                                 int8_t zIndex,
+                                 uint32_t colorABGR,
+                                 const ShipDamage& damage)
+{
+    queueTexRect(hullPos + smath::rotateVec2(offset, hullRot),
+                 glm::vec2(size, size),
+                 textureHandle,
+                 hullRot + rot,
+                 zIndex,
+                 colorABGR,
+                 kWorldView,
+                 offset,
+                 // No tiles: marks a logo for the shader, which needs its
+                 // place on the hull instead
+                 glm::vec2(0.0f, rot),
+                 TexRectLayer::Ship,
+                 packShipDamage(damage));
+}
+
 void RenderEngine::queueShipTexRect(const glm::vec2& pos,
                                     const glm::vec2& size,
                                     TextureHandle textureHandle,
@@ -1582,8 +1688,7 @@ void RenderEngine::queueShipTexRect(const glm::vec2& pos,
                                     int8_t zIndex,
                                     const glm::vec2& uvOffset,
                                     const glm::vec2& uvScale,
-                                    float damage,
-                                    float seed)
+                                    const ShipDamage& damage)
 {
     queueTexRect(pos,
                  size,
@@ -1595,7 +1700,7 @@ void RenderEngine::queueShipTexRect(const glm::vec2& pos,
                  uvOffset,
                  uvScale,
                  TexRectLayer::Ship,
-                 {damage, seed});
+                 packShipDamage(damage));
 }
 
 void RenderEngine::queueTexRect(const glm::vec2& pos,
@@ -1719,15 +1824,14 @@ void RenderEngine::flushQueuedTexRect()
         submitTexRects();
     }
 
-    if (currentTexRectCount >= maxTexPerDrawCall)
+    if (currentTexRectCount > 0 && currentTexRectCount >= texRectCapacity)
     {
         submitTexRects();
     }
 
     if (currentTexRectCount == 0)
     {
-        allocateForTexRects();
-        if (idbTex.data == nullptr)
+        if (!allocateForTexRects(countSameBatch(wrapper)))
         {
             return;
         }
@@ -1754,17 +1858,39 @@ void RenderEngine::flushQueuedTexRects()
     }
 }
 
-void RenderEngine::allocateForTexRects()
+uint32_t RenderEngine::countSameBatch(const TexRectDataWrapper& first) const
 {
-    const uint16_t stride = static_cast<uint16_t>(sizeof(TexRectData));
-    const uint32_t want = static_cast<uint32_t>(maxTexPerDrawCall);
-    const uint32_t avail = bgfx::getAvailInstanceDataBuffer(want, stride);
-    if (avail == 0)
+    uint32_t count = 1;
+    for (auto it = texRectSorted.rbegin();
+         it != texRectSorted.rend() && count < maxTexPerDrawCall;
+         ++it, ++count)
     {
-        return;
+        const auto& next = texRectData[it->vecIdx];
+        if (next.arrayHandle.idx != first.arrayHandle.idx
+            || next.viewId != first.viewId || next.layer != first.layer)
+        {
+            break;
+        }
     }
-    const uint32_t n = std::min(want, avail);
-    bgfx::allocInstanceDataBuffer(&idbTex, n, stride);
+    return count;
+}
+
+bool RenderEngine::allocateForTexRects(uint32_t count)
+{
+    // Only what is needed: there are many small batches, and the buffer for all
+    // of them in a frame is limited
+    const uint16_t stride = static_cast<uint16_t>(sizeof(TexRectData));
+    texRectCapacity = bgfx::getAvailInstanceDataBuffer(count, stride);
+    if (texRectCapacity < count)
+    {
+        warnBufferFull();
+    }
+    if (texRectCapacity == 0)
+    {
+        return false;
+    }
+    bgfx::allocInstanceDataBuffer(&idbTex, texRectCapacity, stride);
+    return true;
 }
 
 void RenderEngine::zoom(float amount, const vec2& curserPx, bool instant)

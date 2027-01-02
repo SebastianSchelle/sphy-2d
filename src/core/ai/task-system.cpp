@@ -1,3 +1,4 @@
+#include <comp-collavoid.hpp>
 #include <comp-phy.hpp>
 #include <magic_enum/magic_enum.hpp>
 #include <memory>
@@ -61,6 +62,17 @@ bool TaskStack::isTimedOut(TaskFunArgs* args)
     const long timeout = args->ptrHandle->taskTimeout;
     if (timeout <= 0)
     {
+        return false;
+    }
+    // The way out of a tight space can lead away from the target for a while
+    constexpr uint32_t kMaxRouteFrames = 5 * 60 * 60;
+    const auto* collAvoid =
+        args->sector->getRegistry()->getRegistry()->try_get<ecs::CollAvoid>(
+            args->entity);
+    if (collAvoid && collAvoid->route
+        && collAvoid->routeFrames < kMaxRouteFrames)
+    {
+        watchdog.reset();
         return false;
     }
     return std::visit(

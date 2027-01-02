@@ -19,12 +19,15 @@ struct ShipRecipe
 {
     string name;
     string description;
+    // `race` in YAML, else the one of the hull
+    gobj::RaceHandle race = gobj::RaceHandle::Invalid();
     gobj::HullHandle hullHandle;
     std::vector<RecipeModuleSlot> modSlot;
 
     static ShipRecipe fromYaml(const YAML::Node& node,
                                con::ItemLib<gobj::Hull>& hullLib,
-                               con::ItemLib<gobj::Module>& moduleLib);
+                               con::ItemLib<gobj::Module>& moduleLib,
+                               const con::ItemLib<gobj::Race>& raceLib);
 };
 
 using ShipRecipeHandle = typename con::ItemLib<ShipRecipe>::Handle;

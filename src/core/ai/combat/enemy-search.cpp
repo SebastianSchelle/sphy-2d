@@ -1,4 +1,5 @@
 #include "enemy-search.hpp"
+#include <comp-combat.hpp>
 #include <comp-phy.hpp>
 #include <comp-struct.hpp>
 #include <sector.hpp>
@@ -7,7 +8,8 @@ namespace ai
 {
 
 ecs::EntityId findEnemy(TaskFunArgs* args,
-                        const std::optional<SearchArea>& area)
+                        const std::optional<SearchArea>& area,
+                        std::optional<ecs::TargetPriority> priority)
 {
     const auto* reg = args->sector->getRegistry()->getRegistry();
     const auto* own = reg->try_get<ecs::FactionId>(args->entity);
@@ -36,17 +38,31 @@ ecs::EntityId findEnemy(TaskFunArgs* args,
                     {
                         list.push_back({.pos = tr.pos,
                                         .id = id,
-                                        .faction = faction.faction});
+                                        .faction = faction.faction,
+                                        .strength = hull.hp + hull.shield});
                     }
                 }
             });
     }
-    const auto* target = targets.findClosest(
-        transform->pos,
-        own->faction,
-        area,
-        [args](const ecs::EntityId& id)
-        { return calcSpreadFactor(args->entityId, id.index); });
+    if (!priority)
+    {
+        const auto* combat = reg->try_get<ecs::Combat>(args->entity);
+        priority = combat ? combat->priority : ecs::Combat{}.priority;
+    }
+    const auto factor = [args](const ecs::EntityId& id)
+    { return calcSpreadFactor(args->entityId, id.index); };
+    const auto* target =
+        *priority == ecs::TargetPriority::Nearest
+            ? targets.findClosest(transform->pos, own->faction, area, factor)
+            : targets.findBest(
+                  own->faction,
+                  area,
+                  [&](const TargetList::Target& t)
+                  {
+                      return *priority == ecs::TargetPriority::Weakest
+                                 ? factor(t.id) * t.strength
+                                 : -t.strength / factor(t.id);
+                  });
     return target ? target->id : ecs::EntityId::Invalid();
 }
 

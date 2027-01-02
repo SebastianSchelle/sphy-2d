@@ -164,8 +164,11 @@ class MainWindow
     static Rml::Input::KeyIdentifier glfwToRmlKey(int key);
     void renderMenu();
     void renderUniverse(bool mouseOverUi);
+    /** Describes items under the pointer, in space and in the UI */
+    void updateTooltip(bool mouseOverUi);
     void renderModdingTools(bool mouseOverUi);
     void renderAtlasDebug(bool mouseOverUi);
+    bool isShiftPressed() const;
     void processMouseMap(float zoom);
     void processMouseThirdPerson(float zoom);
     /** Reads the settings of the controller, before the actions are added */
@@ -193,6 +196,7 @@ class MainWindow
     float gamepadZoomSpeed = 10.0f;  // [zoom-steps/s]
     // Object under the pointer when the right button was pressed (map mode)
     std::optional<sphyc::InteractTarget> interactTarget;
+    bool queueMoveCmd = false;  // shift was held at the right click
     gfx::RenderEngine renderEngine;
     gfx::RmlUiRenderInterface rmlUiRenderInterface;
     ui::RmlUiSystemInterface rmlUiSystemInterface;

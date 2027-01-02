@@ -1,11 +1,12 @@
 #ifndef LIB_ASTEROID_HPP
 #define LIB_ASTEROID_HPP
 
-#include <std-inc.hpp>
-#include <lib-textures.hpp>
 #include <lib-collider.hpp>
 #include <lib-item.hpp>
+#include <lib-textures.hpp>
 #include <magic_enum/magic_enum.hpp>
+#include <rand-gen.hpp>
+#include <std-inc.hpp>
 
 namespace gobj
 {
@@ -25,8 +26,11 @@ enum class AsteroidType : uint8_t
     Fragment,
 };
 
-/** Child asteroid handle and how many instances spawn when parent breaks apart. */
-using AsteroidChildSpawn = std::pair<AsteroidHandle, uint8_t>;
+/**
+ * Child asteroid handle and how many instances spawn on average when the parent
+ * breaks apart. 1.3: one and in 30 % of the cases a second one.
+ */
+using AsteroidChildSpawn = std::pair<AsteroidHandle, float>;
 using AsteroidChildren = std::vector<AsteroidChildSpawn>;
 struct AsteroidParentdata
 {
@@ -49,8 +53,14 @@ struct Asteroid
     ColliderHandle collider = ColliderHandle::Invalid();
     AsteroidType type = AsteroidType::Fragment;
     AsteroidContent content;
-    /** (4/3)πr³ with r = avg(collider width, height) from collider extents at load. */
+    /**
+     * (4/3)πr³ with r = avg(collider width, height) from collider extents at
+     * load. Can be set to a smaller value, e.g. for loose rubble piles which
+     * break apart faster.
+     */
     float volume = 0.0f;
+    /** How often it is chosen for random worlds compared to others, 0: never */
+    float spawnWeight = 1.0f;
 
     static Asteroid fromYaml(const YAML::Node& node,
                              const con::ItemLib<gobj::Item>& itemLib,
@@ -63,6 +73,10 @@ struct Asteroid
         const YAML::Node& node,
         const con::ItemLib<gobj::Asteroid>& asteroidLib);
 };
+
+/** Random type, see Asteroid::spawnWeight. Invalid if there is none */
+AsteroidHandle pickRandomAsteroid(con::ItemLib<Asteroid>& lib,
+                                  misc::RandGen& gen);
 
 }  // namespace gobj
 

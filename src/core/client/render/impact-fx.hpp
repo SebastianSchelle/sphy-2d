@@ -3,6 +3,7 @@
 
 #include "particle-system.hpp"
 #include <random>
+#include <vector>
 
 namespace gfx
 {
@@ -40,6 +41,16 @@ class ImpactFx
                    const glm::vec2& vel,
                    float size,
                    EffectParticles& particles);
+    /**
+     * A wreck falls apart into small metal parts which fly away
+     * @param points  where they start, in the shape of the wreck
+     * @param radius  of the wreck [m]
+     */
+    void breakUp(const std::vector<glm::dvec2>& points,
+                 const glm::dvec2& center,
+                 const glm::vec2& vel,
+                 float radius,
+                 EffectParticles& particles);
 
   private:
     float random(float min, float max);

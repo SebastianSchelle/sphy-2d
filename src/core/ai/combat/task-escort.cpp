@@ -3,6 +3,7 @@
 #include <comp-struct.hpp>
 #include <enemy-search.hpp>
 #include <move-nav.hpp>
+#include <reaction.hpp>
 #include <sector.hpp>
 #include <turret-orders.hpp>
 #include <world.hpp>
@@ -131,11 +132,9 @@ TaskFunResult Escort::function(TaskFunArgs* args)
     {
         return TaskFunResult::EcsCompMissing;
     }
-    if (!state.range)
-    {
-        const auto range = getTurretRange(args, *hull);
-        state.range = range ? range->max : 0.0f;
-    }
+    // Depends on the turret groups
+    const auto range = getTurretRange(args, *hull, TurretUse::Attack);
+    state.range = range ? range->max : 0.0f;
     if (state.hunt)
     {
         return avenge(args);
@@ -157,7 +156,14 @@ TaskFunResult Escort::function(TaskFunArgs* args)
         moveCtrl->stop();
         return TaskFunResult::Done;
     }
-    if (engage(args, *superior))
+    const auto helps = help(args, &*superior);
+    if (helps == Helps::Outside)
+    {
+        state.attack.reset();
+        shoot(args);
+        return TaskFunResult::Continue;
+    }
+    if (helps == Helps::No && engage(args, *superior))
     {
         return TaskFunResult::Continue;
     }
@@ -166,8 +172,129 @@ TaskFunResult Escort::function(TaskFunArgs* args)
     return TaskFunResult::Continue;
 }
 
+Escort::Helps Escort::help(TaskFunArgs* args, const SuperiorInfo* superior)
+{
+    constexpr long kSlotTimeout = 4 * TIM_1S;
+    const auto& reg = *args->sector->getRegistry()->getRegistry();
+    const auto& hull = reg.get<ecs::Hull>(args->entity);
+    if (mustRetreat(args))
+    {
+        state.support.reset();
+        return Helps::No;
+    }
+    // In the sector of the ship
+    const vec2 center =
+        superior
+            ? (superior->pos.pos.toVec2() - args->sector->getCoords().toVec2())
+                      * args->ptrHandle->world->getWorldShape().sectorSize
+                  + superior->pos.sectorPos
+            : reg.get<ecs::Transform>(args->entity).pos;
+    const bool hold =
+        superior && superior->behaviour == ecs::EscortBehaviour::Hold;
+    for (const auto kind : {support::Kind::Repair, support::Kind::Resupply})
+    {
+        const support::Job job{.kind = kind};
+        const auto range = support::getRange(args, hull, job);
+        if (!range
+            || (kind == support::Kind::Resupply
+                && !support::isSupplyShip(args, hull)))
+        {
+            continue;
+        }
+        const float maxDist = superior ? superior->maxDist : 0.0f;
+        const float nearby =
+            getEngageArea(ecs::EscortBehaviour::Defend, maxDist, 0.0f).radius;
+        const auto isAllowed =
+            [&](const ecs::EntityId& id, const vec2& pos, bool isComrade)
+        {
+            const float dist = glm::distance(pos, center);
+            return !superior || id == config.superior
+                   || (isComrade ? dist <= maxDist : dist <= nearby);
+        };
+        const auto getTarget = [&]() -> entt::entity
+        {
+            const auto* slot =
+                state.support && state.support->job.kind == kind
+                    ? args->ptrHandle->registryMapping->getEntity(
+                          state.support->state.target)
+                    : nullptr;
+            return slot && slot->sectorId == args->sector->getId()
+                           && reg.all_of<ecs::Transform>(slot->entity)
+                       ? slot->entity
+                       : entt::entity(entt::null);
+        };
+        auto target = getTarget();
+        bool isComrade = false;
+        if (target != entt::null)
+        {
+            isComrade = support::isComrade(reg, args->entity, target);
+            if (!support::needsHelp(args, job, target, true)
+                || !isAllowed(state.support->state.target,
+                              reg.get<ecs::Transform>(target).pos,
+                              isComrade))
+            {
+                target = entt::null;
+            }
+        }
+        if (target == entt::null || !isComrade)
+        {
+            // Others only as long as no comrade needs it
+            const auto next = support::find(
+                args,
+                job,
+                [&](const ecs::EntityId& id, const vec2& pos, bool comrade)
+                {
+                    return (comrade || target == entt::null)
+                           && isAllowed(id, pos, comrade);
+                });
+            if (next != ecs::EntityId::Invalid())
+            {
+                state.support = Support{.job = job};
+                state.support->state.start(next);
+                target = getTarget();
+            }
+        }
+        if (target == entt::null)
+        {
+            continue;
+        }
+        auto& current = state.support->state;
+        const float way =
+            std::max(0.0f, support::calcGap(args, target) - 0.9f * *range);
+        if (way <= 0.0f)
+        {
+            support::help(
+                args, hull, job, current.target, 3 * DEFAULT_INTERVAL);
+        }
+        // Others can be in the line of fire, then the slot does not help
+        current.updateProgress(support::readLevel(args, job, target), 0.0f);
+        state.support->leave =
+            !hold
+            && (state.support->leave || !superior || way > 0.0f
+                || !current.watchdog.update(
+                    current.progress, args->ptrHandle->simTime, kSlotTimeout));
+        if (!state.support->leave)
+        {
+            return Helps::FromSlot;
+        }
+        args->sector->getRegistry()
+            ->getRegistry()
+            ->get<ecs::MoveCtrl>(args->entity)
+            .startFollow(current.target,
+                         support::calcDist(args, target, *range));
+        return Helps::Outside;
+    }
+    state.support.reset();
+    return Helps::No;
+}
+
 TaskFunResult Escort::avenge(TaskFunArgs* args)
 {
+    if (help(args, nullptr) == Helps::Outside)
+    {
+        shoot(args);
+        return TaskFunResult::Continue;
+    }
     const bool hold =
         state.superior
         && state.superior->behaviour == ecs::EscortBehaviour::Hold;
@@ -194,7 +321,7 @@ bool Escort::engage(TaskFunArgs* args, const SuperiorInfo& superior)
 {
     const auto area =
         getEngageArea(superior.behaviour, superior.maxDist, *state.range);
-    if (area.radius <= 0.0f || *state.range <= 0.0f)
+    if (area.radius <= 0.0f || *state.range <= 0.0f || mustRetreat(args))
     {
         state.attack.reset();
         state.returning = false;

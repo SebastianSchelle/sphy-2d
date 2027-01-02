@@ -40,6 +40,23 @@ struct Waypoint
     float rot = 0.0f;  // only for ArriveMode::Align
     float allowedPosError = 10.0f;
 };
+/** Limits a task to a part of a sector */
+struct WorkArea
+{
+    float radius = 0.0f;  // 0: the whole sector of the ship [m]
+    def::SectorCoords center = {{0, 0}};
+
+    bool isLimited() const
+    {
+        return radius > 0.0f;
+    }
+    /** In the space of the sector of the ship */
+    vec2 getCenter(TaskFunArgs* args) const;
+    bool contains(TaskFunArgs* args, const vec2& pos) const;
+    /** If there is nothing to do: flies back to the area, or stops */
+    void wait(TaskFunArgs* args) const;
+};
+
 constexpr float kAlignRotError = 0.05f;  // [rad]
 
 // Drive toward spPos; returns true when pos/rot targets are reached.
@@ -84,11 +101,12 @@ struct SectorPatrol
     {
         float allowedPosError = 100.0f;
         float allowedRotError = M_PIf;
+        WorkArea area;
     };
     struct State
     {
         uint32_t numTargets = 0;
-        vec2 randomPos = {0.0f, 0.0f};
+        def::SectorCoords randomPos = {{0, 0}};
         bool initialized = false;
     };
     Config config;

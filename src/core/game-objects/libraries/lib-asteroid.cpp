@@ -78,11 +78,10 @@ void Asteroid::loadChildrenFromYaml(
             continue;
         }
         const string asteroidName = entry.first.as<string>();
-        float countRaw = 0.0f;
-        TRY_YAML_DICT(countRaw, entry.second, countRaw);
-        const uint8_t count = static_cast<uint8_t>(
-            std::clamp<int>(static_cast<int>(std::lround(countRaw)), 0, 255));
-        if (count == 0)
+        float count = 0.0f;
+        TRY_YAML_DICT(count, entry.second, count);
+        count = std::min(count, 255.0f);
+        if (!(count > 0.0f))
         {
             continue;
         }
@@ -139,8 +138,48 @@ Asteroid Asteroid::fromYaml(const YAML::Node& node,
         asteroid.collider.isValid() ? colliderLib.getItem(asteroid.collider)
                                     : nullptr;
     asteroid.volume = asteroidVolumeFromCollider(colliderData);
+    TRY_YAML_DICT(asteroid.volume, node["volume"], asteroid.volume);
+    TRY_YAML_DICT(
+        asteroid.spawnWeight, node["spawn-weight"], asteroid.spawnWeight);
 
     return asteroid;
+}
+
+AsteroidHandle pickRandomAsteroid(con::ItemLib<Asteroid>& lib,
+                                  misc::RandGen& gen)
+{
+    const auto handles = lib.getHandles();
+    const auto getWeight = [&lib](const AsteroidHandle& handle)
+    {
+        const auto* asteroid = lib.getItem(handle);
+        return asteroid ? std::max(asteroid->spawnWeight, 0.0f) : 0.0f;
+    };
+    float total = 0.0f;
+    for (const auto& handle : handles)
+    {
+        total += getWeight(handle);
+    }
+    auto picked = AsteroidHandle::Invalid();
+    if (total <= 0.0f)
+    {
+        return picked;
+    }
+    float value = gen.float_range(0.0f, total);
+    for (const auto& handle : handles)
+    {
+        const float weight = getWeight(handle);
+        if (weight <= 0.0f)
+        {
+            continue;
+        }
+        picked = handle;
+        value -= weight;
+        if (value < 0.0f)
+        {
+            break;
+        }
+    }
+    return picked;
 }
 
 }  // namespace gobj

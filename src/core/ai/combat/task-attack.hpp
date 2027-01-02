@@ -37,7 +37,7 @@ struct Attack
     void flyHitAndRun(TaskFunArgs* args, const TargetInfo& target, float range);
     void flyStance(TaskFunArgs* args,
                    const TargetInfo& target,
-                   ecs::AttackTactics tactics);
+                   const ecs::Combat& combat);
     /** From the ship */
     static vec2 calcToTarget(TaskFunArgs* args, const TargetInfo& target);
 };

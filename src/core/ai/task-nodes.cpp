@@ -42,8 +42,7 @@ struct NodeCollector
     {
         if (task.state.initialized)
         {
-            addPos(Kind::Patrol,
-                   {.pos = coords, .sectorPos = task.state.randomPos});
+            addPos(Kind::Patrol, task.state.randomPos);
         }
     }
     void operator()(const taskdata::Patrol& task)
@@ -78,11 +77,45 @@ struct NodeCollector
     {
         addTarget(Kind::Mine, task.state.asteroid);
     }
+    void operator()(const taskdata::Mine& task)
+    {
+        addTarget(Kind::Mine,
+                  task.state.initialized ? task.state.current
+                                         : task.config.asteroid);
+    }
+    void operator()(const taskdata::SectorSalvage& task)
+    {
+        addTarget(Kind::Salvage, task.state.wreck);
+    }
+    void operator()(const taskdata::Salvage& task)
+    {
+        addTarget(Kind::Salvage, task.config.wreck);
+    }
+    void operator()(const taskdata::SectorRepair& task)
+    {
+        addTarget(Kind::Repair, task.state.target);
+    }
+    void operator()(const taskdata::Repair& task)
+    {
+        addTarget(Kind::Repair, task.config.target);
+    }
+    void operator()(const taskdata::SectorResupply& task)
+    {
+        addTarget(Kind::Resupply, task.state.target);
+    }
+    void operator()(const taskdata::Resupply& task)
+    {
+        addTarget(Kind::Resupply, task.config.target);
+    }
     void operator()(const taskdata::Follow& task)
     {
         addTarget(Kind::Follow, task.config.target);
     }
     void operator()(const taskdata::Attack& task)
+    {
+        addTarget(Kind::Attack, task.config.target);
+    }
+    void operator()(const taskdata::Defend& task)
     {
         addTarget(Kind::Attack, task.config.target);
     }
@@ -104,9 +137,17 @@ struct NodeCollector
         {
             (*this)(*task.state.attack);
         }
+        if (task.state.support)
+        {
+            addTarget(task.state.support->job.kind == support::Kind::Repair
+                          ? Kind::Repair
+                          : Kind::Resupply,
+                      task.state.support->state.target);
+        }
         addTarget(Kind::Escort, task.config.superior);
     }
     void operator()(const taskdata::Idle&) {}
+    void operator()(const taskdata::Flee&) {}
     void operator()(const taskdata::DebugLog&) {}
     void operator()(const taskdata::Turret&) {}
 };

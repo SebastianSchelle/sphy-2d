@@ -6,6 +6,7 @@
 #include <cmath>
 #include <coll-solver.hpp>
 #include <comp-ai.hpp>
+#include <comp-collect-filter.hpp>
 #include <comp-ident.hpp>
 #include <comp-phy.hpp>
 #include <comp-storage.hpp>
@@ -13,6 +14,8 @@
 #include <config-manager/config-manager.hpp>
 #include <engine.hpp>
 #include <event-dispatcher.hpp>
+#include <fuel.hpp>
+#include <item-burst.hpp>
 #include <move-nav.hpp>
 #include <optional>
 #include <sys-collavoid.hpp>
@@ -487,6 +490,13 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                     turnMode = MoveCtrl::TurnMode::None;
                 }
                 else if ((isMoveTo || isFollow) && moveCtrl.override
+                         && moveCtrl.override->rot)
+                {
+                    turnMode = MoveCtrl::TurnMode::None;
+                    moveCtrl.spRot = *moveCtrl.override->rot;
+                    ctrlAngle(moveCtrl.spRot);
+                }
+                else if ((isMoveTo || isFollow) && moveCtrl.override
                          && !moveCtrl.override->turn)
                 {
                     // Strafe
@@ -578,8 +588,19 @@ void sysMoveCtrlImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
 void sysPhyThrustImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
 {
     auto* reg = sector->getRegistry()->getRegistry();
-    reg->view<PhysicsBody, PhyThrust>().each(
-        [ptrHandle, dt](auto entity, auto& physicsBody, auto& phyThrust)
+    auto& itemLib = ptrHandle->modManager->getItemLib();
+    const auto fuelHandle = itemLib.getHandle(ptrHandle->fuelItem);
+    const auto* fuelItem = itemLib.getItem(fuelHandle);
+    const float fuelRate =
+        ptrHandle->fuelConsumption * ptrHandle->volumeMultiplier
+        / (fuelItem ? std::max(fuelItem->volume, 1e-6f) : 1.0f);
+    // The fuel is in the storage, without it there is no thrust
+    reg->view<PhysicsBody, PhyThrust, TransformCache, Storage>().each(
+        [ptrHandle, dt, &fuelHandle, fuelItem, fuelRate](auto entity,
+                                                         auto& physicsBody,
+                                                         auto& phyThrust,
+                                                         const auto& cache,
+                                                         auto& storage)
         {
             if (physicsBody.rotVel > phyThrust.maxRotVel
                 && phyThrust.torque > 0)
@@ -593,24 +614,37 @@ void sysPhyThrustImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
             }
             physicsBody.rotAcc += phyThrust.torque / physicsBody.inertia;
 
-            const vec2 thrustApply = nav::limitThrust(phyThrust.thrustGlobal,
-                                                      physicsBody.vel,
-                                                      physicsBody.mass,
-                                                      phyThrust.maxSpd,
-                                                      ptrHandle->linDrag,
-                                                      dt);
+            vec2 thrustApply = nav::limitThrust(phyThrust.thrustGlobal,
+                                                physicsBody.vel,
+                                                physicsBody.mass,
+                                                phyThrust.maxSpd,
+                                                ptrHandle->linDrag,
+                                                dt);
             if (!std::isfinite(thrustApply.x) || !std::isfinite(thrustApply.y))
             {
                 LG_W("PhyThrust1 thrustApply is invalid");
                 exit(1);
             }
+            const float fuelPart = fuel::burn(
+                phyThrust.fuelReserve,
+                fuel::calcConsumption(
+                    smath::rotateVec2(thrustApply, -cache.s, cache.c),
+                    fuelRate,
+                    dt),
+                [&](uint32_t units)
+                {
+                    return fuelItem ? storage.removeItem(
+                                          fuelHandle, *fuelItem, units)
+                                    : 0u;
+                });
+            thrustApply *= fuelPart;
             physicsBody.acc += thrustApply / physicsBody.mass;
 
             // Reset thrust after each update cycle
             // Only the part which makes the ship faster is shown. The rest
             // holds the speed against the drag.
             phyThrust.thrustApplied =
-                phyThrust.thrustLocal
+                fuelPart * phyThrust.thrustLocal
                 * nav::calcThrustEffect(phyThrust.thrustGlobal,
                                         physicsBody.vel,
                                         physicsBody.mass,
@@ -773,14 +807,17 @@ spawnParentAsteroidChildren(PtrHandle* ptrHandle,
                             const gobj::AsteroidParentdata& parentData,
                             const gobj::Asteroid& parentDef)
 {
-    size_t totalSpawns = 0;
-    for (const gobj::AsteroidChildSpawn& entry : parentData.children)
+    std::vector<gobj::AsteroidHandle> children;
+    for (const auto& [handle, count] : parentData.children)
     {
-        if (entry.first.isValid() && entry.second > 0)
+        if (handle.isValid())
         {
-            totalSpawns += entry.second;
+            const auto num =
+                size_t(count + itemburst::randomFloat(0.0f, 0.9999f));
+            children.insert(children.end(), num, handle);
         }
     }
+    const size_t totalSpawns = children.size();
     if (totalSpawns == 0)
     {
         return;
@@ -790,43 +827,35 @@ spawnParentAsteroidChildren(PtrHandle* ptrHandle,
     const vec2 center = parentTransform.pos;
     size_t spawnIndex = 0;
 
-    for (const gobj::AsteroidChildSpawn& entry : parentData.children)
+    for (const gobj::AsteroidHandle& child : children)
     {
-        if (!entry.first.isValid() || entry.second == 0)
+        vec2 offset = vec2(0.0f, 0.0f);
+        if (totalSpawns > 1)
         {
-            continue;
+            const float ring = std::sqrt((static_cast<float>(spawnIndex) + 0.5f)
+                                         / static_cast<float>(totalSpawns));
+            const float theta =
+                static_cast<float>(spawnIndex) * kGoldenAngleRad;
+            offset =
+                vec2(std::cos(theta), std::sin(theta)) * spreadRadius * ring;
         }
-        for (uint8_t n = 0; n < entry.second; ++n)
+
+        Transform childTransform = parentTransform;
+        childTransform.pos = center + offset;
+        if (offset.x != 0.0f || offset.y != 0.0f)
         {
-            vec2 offset = vec2(0.0f, 0.0f);
-            if (totalSpawns > 1)
-            {
-                const float ring =
-                    std::sqrt((static_cast<float>(spawnIndex) + 0.5f)
-                              / static_cast<float>(totalSpawns));
-                const float theta =
-                    static_cast<float>(spawnIndex) * kGoldenAngleRad;
-                offset = vec2(std::cos(theta), std::sin(theta)) * spreadRadius
-                         * ring;
-            }
-
-            Transform childTransform = parentTransform;
-            childTransform.pos = center + offset;
-            if (offset.x != 0.0f || offset.y != 0.0f)
-            {
-                childTransform.rot = std::atan2(offset.x, offset.y);
-            }
-
-            objb::AsteroidRecipe rec2(entry.first);
-            // todo: add natural rotation, but first setup global random
-            // generator
-            rec2.spawn({.ptrHandle = ptrHandle,
-                        .sector = sector,
-                        .pos = childTransform.pos,
-                        .rot = childTransform.rot,
-                        .naturalRot = 0.0f});
-            ++spawnIndex;
+            childTransform.rot = std::atan2(offset.x, offset.y);
         }
+
+        objb::AsteroidRecipe rec2(child);
+        // todo: add natural rotation, but first setup global random
+        // generator
+        rec2.spawn({.ptrHandle = ptrHandle,
+                    .sector = sector,
+                    .pos = childTransform.pos,
+                    .rot = childTransform.rot,
+                    .naturalRot = 0.0f});
+        ++spawnIndex;
     }
 }
 
@@ -856,23 +885,16 @@ void damageAndMine(ecs::Asteroid& asteroid,
             }
             ecs::EntityId otherEntId = reg->get<ecs::EntityId>(ast);
             const Transform& astTransform = reg->get<Transform>(ast);
-            vec2 dir = collPos - astTransform.pos;
-            vec2 vel = glm::normalize(dir) * 20.0f;
-            vel.x += rand() % 10 - 5;
-            vel.y += rand() % 10 - 5;
-            float rot = (rand() % 360) / 180.0f * M_PIf;
             opool::ItemClaim claim;
             claim.reserve(
                 faction, ptrHandle->simTime, ptrHandle->itemReservation);
-            sector->spawnOpool<opool::Item>(
-                ptrHandle,
-                opool::Item{.transform = {collPos, rot},
-                            .item = handle,
-                            .quantity = quantity,
-                            .vel = vel,
-                            .collExcept = otherEntId,
-                            .lifetimeMax = ptrHandle->itemLifetime,
-                            .claim = claim});
+            itemburst::spawn(ptrHandle,
+                             sector,
+                             itemburst::calcEscape(astTransform.pos, collPos),
+                             handle,
+                             quantity,
+                             otherEntId,
+                             claim);
         });
     if (asteroid.volume <= 0.0f)
     {
@@ -944,7 +966,10 @@ static inline void collideWithItem(ecs::PtrHandle* ptrHandle,
                 auto* storage = reg->try_get<Storage>(entity);
                 auto* itemData =
                     ptrHandle->modManager->getItemLib().getItem(item->item);
+                const auto* filter = reg->try_get<CollectFilter>(entity);
                 if (storage && itemData
+                    && (!filter
+                        || filter->accepts(item->item.toGenericHandle()))
                     && item->claim.canCollect(reg->get<EntityId>(entity),
                                               getFaction(*reg, entity),
                                               ptrHandle->simTime))

@@ -194,6 +194,23 @@ TEST_F(GamepadTest, IsUsedOutsideOfTheDeadband)
     EXPECT_TRUE(gamepad.isUsed());
 }
 
+TEST_F(GamepadTest, StickWithConstantOffsetIsNotUsed)
+{
+    state.axes[GLFW_GAMEPAD_AXIS_LEFT_X] = 0.31f;
+    state.axes[GLFW_GAMEPAD_AXIS_LEFT_Y] = 0.49f;
+    process();
+    EXPECT_TRUE(gamepad.isUsed());
+    process();
+    EXPECT_FALSE(gamepad.isUsed());
+    // Noise
+    state.axes[GLFW_GAMEPAD_AXIS_LEFT_Y] = 0.52f;
+    process();
+    EXPECT_FALSE(gamepad.isUsed());
+    state.axes[GLFW_GAMEPAD_AXIS_LEFT_Y] = -0.8f;
+    process();
+    EXPECT_TRUE(gamepad.isUsed());
+}
+
 struct CrosshairTest : testing::Test
 {
     using Target = ui::Crosshair::Target;

@@ -16,8 +16,13 @@ namespace opool
 // creation and destruction time. Covers about 500 ms at 30 Hz.
 constexpr uint8_t kPoolInterpolDepth = 16;
 
+// An object must not blink when the server or the network is slow, see
+// OpoolClient::interpolate
+constexpr long kPoolMaxExtrapolation = 250000;  // [us]
+
 struct vec2Mixer
 {
+    static constexpr long MAX_EXTRAPOLATION = kPoolMaxExtrapolation;
     vec2 pos;
 
     struct ExtraParam
@@ -33,6 +38,7 @@ struct vec2Mixer
 
 struct LineMixer
 {
+    static constexpr long MAX_EXTRAPOLATION = kPoolMaxExtrapolation;
     vec2 pos1;
     vec2 pos2;
 
@@ -42,6 +48,8 @@ struct LineMixer
     LineMixer
     mix(const LineMixer& other, float alpha, const ExtraParam& extra) const
     {
+        // Late samples: a beam stays where it is
+        alpha = std::min(alpha, 1.0f);
         const vec2 mixPos1 = glm::mix(pos1, other.pos1, alpha);
         const vec2 mixPos2 = glm::mix(pos2, other.pos2, alpha);
         return {mixPos1, mixPos2};
@@ -59,6 +67,7 @@ struct ProjClient
     InterpolData<vec2Mixer, kPoolInterpolDepth> pos;
     float rot;
     gobj::ProjectileHandle proj;
+    bool destroyed = false;
 
     ProjClient() {}
     ProjClient(const Params& p) : rot(p.tr.rot), proj(p.proj)
@@ -72,6 +81,10 @@ struct ProjClient
     long newestTime() const
     {
         return pos.newestTime();
+    }
+    const auto& history() const
+    {
+        return pos;
     }
 };
 using ProjHandleClient = typename con::FreeVec<ProjClient>::Handle;
@@ -87,6 +100,7 @@ struct BeamClient
     };
     InterpolData<LineMixer, kPoolInterpolDepth> line;
     gobj::BeamHandle beam;
+    bool destroyed = false;
 
     BeamClient() {}
     BeamClient(const Params& p) : beam(p.beam)
@@ -100,6 +114,10 @@ struct BeamClient
     long newestTime() const
     {
         return line.newestTime();
+    }
+    const auto& history() const
+    {
+        return line;
     }
 };
 using BeamHandleClient = typename con::FreeVec<BeamClient>::Handle;
@@ -117,6 +135,7 @@ struct ItemClient
     float rot;
     gobj::ItemHandle item;
     uint32_t quantity;
+    bool destroyed = false;
 
     ItemClient() {}
     ItemClient(const Params& p)
@@ -132,6 +151,10 @@ struct ItemClient
     long newestTime() const
     {
         return pos.newestTime();
+    }
+    const auto& history() const
+    {
+        return pos;
     }
 };
 using ItemHandleClient = typename con::FreeVec<ItemClient>::Handle;

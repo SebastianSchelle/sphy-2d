@@ -25,6 +25,9 @@ void sysItemPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle);
 const System sysItemPhysics = {.name = "sysItemPhysics",
                                .sysFlags = SystemFlags::ActiveSector,
                                .function = sysItemPhysicsImpl};
+
+/** A new ship becomes a wreck without explosion, it never disappears */
+void makeOldWreck(PtrHandle* ptrHandle, const EntityId& entityId);
 }  // namespace ecs
 
 #endif

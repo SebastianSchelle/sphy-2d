@@ -55,13 +55,16 @@ LifeSupport LifeSupport::fromYaml(const YAML::Node& node)
 
 }  // namespace sdata
 
-StationPart StationPart::fromYaml(const YAML::Node& node,
-                                 const con::ItemLib<gobj::Textures>& texturesLib,
-                                 const con::ItemLib<gobj::Collider>& colliderLib)
+StationPart
+StationPart::fromYaml(const YAML::Node& node,
+                      const con::ItemLib<gobj::Textures>& texturesLib,
+                      const con::ItemLib<gobj::Collider>& colliderLib,
+                      const con::ItemLib<gobj::Race>& raceLib)
 {
     StationPart stationPart;
     TRY_YAML_DICT(stationPart.name, node["name"], "");
     TRY_YAML_DICT(stationPart.description, node["description"], "");
+    stationPart.race = readRace(node, raceLib);
     string texturesName = "";
     TRY_YAML_DICT(texturesName, node["textures"], "");
     if (texturesName != "")

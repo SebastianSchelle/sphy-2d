@@ -1,11 +1,15 @@
 #include "coll-avoidance.hpp"
+#include <chrono>
 #include <combat-stance.hpp>
 #include <fast-bodies.hpp>
 #include <formation-def.hpp>
+#include <fuel.hpp>
 #include <gtest/gtest.h>
 #include <hit-and-run.hpp>
+#include <iostream>
 #include <random>
 #include <target-list.hpp>
+#include <tight-path.hpp>
 
 using namespace ecs;
 
@@ -407,6 +411,46 @@ TEST(Navigation, ThrustIsSmoothAtTheSpeedLimit)
     }
 }
 
+TEST(Fuel, AllThrustersAreEquallyEfficient)
+{
+    const float main = fuel::calcConsumption({0.0f, 1e6f}, 5.0f, 1.0f);
+    EXPECT_FLOAT_EQ(main, 5.0f);
+    EXPECT_FLOAT_EQ(fuel::calcConsumption({-1e6f, 0.0f}, 5.0f, 1.0f), main);
+    EXPECT_FLOAT_EQ(fuel::calcConsumption({5e5f, -5e5f}, 5.0f, 1.0f), main);
+    EXPECT_EQ(fuel::calcConsumption({0.0f, 0.0f}, 5.0f, 1.0f), 0.0f);
+}
+
+TEST(Fuel, WholeUnitsFromTheStorage)
+{
+    uint32_t stored = 10;
+    const auto take = [&stored](uint32_t units)
+    {
+        const uint32_t taken = std::min(stored, units);
+        stored -= taken;
+        return taken;
+    };
+    float reserve = 0.0f;
+    float delivered = 0.0f;
+    // 0.03 units per tick, more ticks than there is fuel for
+    for (int i = 0; i < 500; ++i)
+    {
+        const float part = fuel::burn(reserve, 0.03f, take);
+        EXPECT_GE(part, 0.0f);
+        EXPECT_LE(part, 1.0f);
+        delivered += part * 0.03f;
+    }
+    EXPECT_NEAR(delivered, 10.0f, 1e-3f);
+    EXPECT_EQ(stored, 0u);
+    EXPECT_EQ(fuel::burn(reserve, 0.03f, take), 0.0f);
+    // Many units in one tick, and nothing is taken without thrust
+    stored = 10;
+    EXPECT_FLOAT_EQ(fuel::burn(reserve, 4.0f, take), 1.0f);
+    EXPECT_FLOAT_EQ(fuel::burn(reserve, 12.0f, take), 0.5f);
+    stored = 10;
+    EXPECT_EQ(fuel::burn(reserve, 0.0f, take), 1.0f);
+    EXPECT_EQ(stored, 10u);
+}
+
 TEST(CombatStance, ShowsTheSideWithMostTurrets)
 {
     constexpr float kDeg = M_PIf / 180.0f;
@@ -537,6 +581,56 @@ TEST(TargetList, SameResultAsFullSearch)
     }
     EXPECT_GT(found, 60);
     EXPECT_LT(found, 200);
+}
+
+TEST(TargetList, BestScoreOfOtherFactions)
+{
+    const GenericHandle own(1, 1);
+    const GenericHandle other(2, 1);
+    ai::TargetList list;
+    list.rebuild(1,
+                 [&](vector<ai::TargetList::Target>& all)
+                 {
+                     all = {{vec2(0.0f), {1, 1}, own, 1.0f},
+                            {vec2(10.0f, 0.0f), {2, 1}, other, 50.0f},
+                            {vec2(20.0f, 0.0f), {3, 1}, other, 20.0f},
+                            {vec2(900.0f, 0.0f), {4, 1}, other, 5.0f}};
+                 });
+    const ai::SearchArea area{.center = vec2(0.0f), .radius = 100.0f};
+    const auto strength = [](const auto& target) { return target.strength; };
+    EXPECT_EQ(list.findBest(own, area, strength)->id, ecs::EntityId(3, 1));
+    EXPECT_EQ(list.findBest(own, std::nullopt, strength)->id,
+              ecs::EntityId(4, 1));
+    EXPECT_EQ(list.findBest(own,
+                            area,
+                            [](const auto& target) { return -target.strength; })
+                  ->id,
+              ecs::EntityId(2, 1));
+}
+
+TEST(CombatStance, FightingDistance)
+{
+    using ecs::AttackDistance;
+    const auto calcDist = [](AttackDistance distance)
+    {
+        ai::CombatStance stance;
+        return stance
+            .update(ecs::AttackTactics::KeepRange,
+                    {.toTarget = vec2(0.0f, 500.0f),
+                     .rot = 0.0f,
+                     .size = 20.0f,
+                     .range = 400.0f,
+                     .maxAcc = vec2(10.0f),
+                     .time = 0,
+                     .distance = distance},
+                    {},
+                    1)
+            .dist;
+    };
+    EXPECT_LT(calcDist(AttackDistance::Close),
+              calcDist(AttackDistance::Medium));
+    EXPECT_LT(calcDist(AttackDistance::Medium), calcDist(AttackDistance::Far));
+    EXPECT_LT(calcDist(AttackDistance::Far), 400.0f);
 }
 
 TEST(CombatStance, DistanceAndMovement)
@@ -859,6 +953,231 @@ TEST(Avoidance, FastEnough)
     RecordProperty("us_per_ship", std::to_string(us));
     printf("%.1f us per ship\n", us);
     EXPECT_LT(us, 2000.0);  // debug build
+}
+
+namespace
+{
+
+tight::Polygon rect(vec2 center, vec2 half, float rot = 0.0f)
+{
+    tight::Polygon poly;
+    for (const vec2 corner :
+         {vec2(-1, -1), vec2(1, -1), vec2(1, 1), vec2(-1, 1)})
+    {
+        poly.push_back(
+            center
+            + smath::rotateVec2(corner * half, std::sin(rot), std::cos(rot)));
+    }
+    return poly;
+}
+
+/** Exact test, separating axis */
+bool overlaps(const tight::Polygon& a, const tight::Polygon& b)
+{
+    for (const auto* poly : {&a, &b})
+    {
+        for (size_t i = 0; i < poly->size(); ++i)
+        {
+            const vec2 edge = (*poly)[(i + 1) % poly->size()] - (*poly)[i];
+            const vec2 axis(-edge.y, edge.x);
+            const auto range = [&axis](const tight::Polygon& p)
+            {
+                vec2 r(1e9f, -1e9f);
+                for (const auto& v : p)
+                {
+                    const float d = glm::dot(v, axis);
+                    r = {std::min(r.x, d), std::max(r.y, d)};
+                }
+                return r;
+            };
+            const vec2 ra = range(a);
+            const vec2 rb = range(b);
+            if (ra.y < rb.x || rb.y < ra.x)
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/** Flies along the path, returns the time or -1 after a collision */
+float flyTight(vec2 half,
+               vec2 target,
+               const std::vector<tight::Polygon>& walls,
+               float startRot = 0.0f)
+{
+    const vec2 maxAcc(8.0f, 15.0f);
+    const auto body = tight::Body::fromHull(rect(vec2(0.0f), half));
+    tight::Planner planner;
+    vec2 pos(0.0f);
+    vec2 vel(0.0f);
+    float rot = startRot;
+    const auto path =
+        planner.plan(body, {.pos = pos, .rot = rot}, target, 5.0f, walls, {});
+    if (path.empty())
+    {
+        return -1.0f;
+    }
+    size_t progress = 0;
+    tight::Command cmd{};
+    for (int i = 0; i < 180 * 60; ++i)
+    {
+        if (i % 10 == 0)
+        {
+            cmd = tight::follow(path, progress, pos, rot, maxAcc.x, 30.0f);
+            if (cmd.finished)
+            {
+                return float(i) * kDt;
+            }
+        }
+        const vec2 to = cmd.pos - pos;
+        const float dist = glm::length(to);
+        const vec2 want = dist > 1e-2f ? to / dist * cmd.speed : vec2(0.0f);
+        vec2 acc = kGain * (want - vel);
+        const float size = glm::length(acc);
+        acc *= size > maxAcc.x ? maxAcc.x / size : 1.0f;
+        vel += acc * kDt;
+        pos += vel * kDt;
+        rot += std::clamp(
+            smath::angleError(cmd.rot, rot), -0.8f * kDt, 0.8f * kDt);
+        const auto hull = rect(pos, half, rot);
+        for (const auto& wall : walls)
+        {
+            if (overlaps(hull, wall))
+            {
+                return -1.0f;
+            }
+        }
+    }
+    return -1.0f;
+}
+
+}  // namespace
+
+TEST(TightPath, BodyCoversTheHull)
+{
+    const auto hull = rect(vec2(0.0f), vec2(8.0f, 40.0f));
+    const auto body = tight::Body::fromHull(hull);
+    for (const auto& corner : hull)
+    {
+        EXPECT_TRUE(std::ranges::any_of(
+            body.discs,
+            [&](const tight::Body::Disc& disc)
+            {
+                return glm::distance(disc.center, corner) < disc.radius + 1e-3f;
+            }));
+    }
+    for (const auto& disc : body.discs)
+    {
+        EXPECT_LT(disc.radius, 11.0f);  // much smaller than the length
+    }
+}
+
+TEST(TightPath, LongShipLeavesNarrowPocket)
+{
+    // Closed in front and at both sides, the target is ahead
+    const vec2 half(8.0f, 40.0f);
+    const std::vector<tight::Polygon> walls = {
+        rect({-16, 0}, {4, 60}),
+        rect({16, 0}, {4, 60}),
+        rect({0, 56}, {20, 4}),
+    };
+    EXPECT_GT(flyTight(half, {0, 200}, walls), 0.0f);
+}
+
+TEST(TightPath, GapIsOnlyWideEnoughForwards)
+{
+    // 22 m wide gap, the ship is 16 m wide and 80 m long
+    const std::vector<tight::Polygon> walls = {
+        rect({-111, 90}, {100, 8}),
+        rect({111, 90}, {100, 8}),
+    };
+    for (const float rot : {0.0f, 1.57f, 3.1f})
+    {
+        EXPECT_GT(flyTight({8, 40}, {0, 220}, walls, rot), 0.0f) << rot;
+    }
+}
+
+TEST(TightPath, DeadEndLargerThanTheGrid)
+{
+    // At the exit, the closed side is outside of the searched area
+    const std::vector<tight::Polygon> walls = {
+        rect({-35, 0}, {8, 60}),
+        rect({35, 0}, {8, 60}),
+        rect({0, 60}, {43, 8}),
+    };
+    const auto body = tight::Body::fromHull(rect(vec2(0.0f), {4, 11}));
+    tight::Planner planner;
+    for (const float y : {30.0f, 0.0f, -30.0f, -60.0f})
+    {
+        const auto path = planner.plan(
+            body, {.pos = {0, y}, .rot = 0.0f}, {0, 400}, 5.0f, walls, {});
+        ASSERT_FALSE(path.empty()) << y;
+        EXPECT_LT(path.back().pos.y, y + 77.0f);
+        // Outside, or at least on the way to the exit
+        const vec2 end = path.back().pos;
+        EXPECT_TRUE(std::fabs(end.x) > 43.0f || end.y < y - 70.0f)
+            << y << ": " << end.x << " " << end.y;
+        EXPECT_GT(planner.getRestWay(), 300.0f);
+    }
+}
+
+TEST(TightPath, ClosedInAndTouching)
+{
+    const std::vector<tight::Polygon> box = {
+        rect({-30, 0}, {4, 40}),
+        rect({30, 0}, {4, 40}),
+        rect({0, 40}, {40, 4}),
+        rect({0, -40}, {40, 4}),
+    };
+    EXPECT_LT(flyTight({5, 8}, {0, 200}, box), 0.0f);
+
+    // Already touches the wall: still finds the way to the free side
+    const auto body = tight::Body::fromHull(rect(vec2(0.0f), {5, 8}));
+    tight::Planner planner;
+    EXPECT_FALSE(planner
+                     .plan(body,
+                           {.pos = vec2(0.0f), .rot = 0.0f},
+                           {0, 100},
+                           5.0f,
+                           {rect({9, 0}, {4, 30})},
+                           {})
+                     .empty());
+}
+
+TEST(TightPath, FastEnough)
+{
+    // Worst case: no way out, everything is searched
+    std::vector<tight::Polygon> ring;
+    for (int i = 0; i < 48; ++i)
+    {
+        const float a = float(i) * 2.0f * M_PIf / 48.0f;
+        ring.push_back(rect(65.0f * vec2(std::cos(a), std::sin(a)), {6, 6}, a));
+    }
+    const auto body = tight::Body::fromHull(rect(vec2(0.0f), {4, 11}));
+    tight::Planner planner;
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 20; ++i)
+    {
+        EXPECT_TRUE(planner
+                        .plan(body,
+                              {.pos = vec2(0.0f), .rot = 0.0f},
+                              {0, 500},
+                              5.0f,
+                              ring,
+                              {})
+                        .empty());
+    }
+    const float ms = std::chrono::duration<float, std::milli>(
+                         std::chrono::steady_clock::now() - start)
+                         .count()
+                     / 20.0f;
+    RecordProperty("ms", std::to_string(ms));
+    std::cout << "worst case: " << ms << " ms\n";
+#ifdef NDEBUG
+    EXPECT_LT(ms, 30.0f);
+#endif
 }
 
 TEST(Formation, Shapes)

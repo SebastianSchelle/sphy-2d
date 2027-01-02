@@ -1,22 +1,40 @@
 #include <camera-follow.hpp>
 #include <client-pool-obj.hpp>
 #include <comp-struct.hpp>
+#include <comp-tag.hpp>
 #include <event-queue.hpp>
 #include <gtest/gtest.h>
 #include <impact-fx.hpp>
+#include <lib-hull.hpp>
 #include <muzzle-fire.hpp>
 #include <obj-pool-client.hpp>
 #include <pool-objects.hpp>
+#include <random>
+#include <ship-details.hpp>
 #include <space-dust.hpp>
 #include <star-parallax.hpp>
 #include <task-path.hpp>
 #include <thruster-fire.hpp>
+#include <wreck-cargo.hpp>
 #include <wreck.hpp>
 
-using Interpol = InterpolData<opool::vec2Mixer>;
+/** Without extrapolation */
+struct PlainMixer
+{
+    vec2 pos;
+    struct ExtraParam
+    {
+    };
+    PlainMixer
+    mix(const PlainMixer& other, float alpha, const ExtraParam&) const
+    {
+        return {glm::mix(pos, other.pos, alpha)};
+    }
+};
+using Interpol = InterpolData<PlainMixer>;
 using ProjPool = opool::OpoolClient<opool::ProjClient>;
 
-static opool::vec2Mixer at(float x)
+static PlainMixer at(float x)
 {
     return {.pos = vec2(x, 0.0f)};
 }
@@ -28,7 +46,7 @@ static bool getPos(const ProjPool& pool, GenericHandle32 h, long time, float& x)
         [&](const GenericHandle32& handle, const opool::ProjClient& proj)
         {
             opool::vec2Mixer mix;
-            if (handle == h && proj.pos.interpolate(time, mix, {}))
+            if (handle == h && pool.interpolate(proj, time, mix))
             {
                 x = mix.pos.x;
                 found = true;
@@ -48,7 +66,7 @@ static opool::ProjClient::Params sample(float x, long time)
 TEST(InterpolData, ReorderedAndDuplicateSamples)
 {
     Interpol data;
-    opool::vec2Mixer res;
+    PlainMixer res;
     for (long t : {100, 300, 200, 300, 400})
     {
         data.addSample(at((float)t), t);
@@ -65,7 +83,7 @@ TEST(InterpolData, ReorderedAndDuplicateSamples)
 TEST(InterpolData, ReorderedInFullHistory)
 {
     Interpol data;
-    opool::vec2Mixer res;
+    PlainMixer res;
     for (long t : {100, 200, 300, 400, 500, 150, 50})
     {
         data.addSample(at((float)t), t);
@@ -77,13 +95,13 @@ TEST(InterpolData, ReorderedInFullHistory)
     }
 }
 
-struct LateMixer : opool::vec2Mixer
+struct LateMixer : PlainMixer
 {
     static constexpr long MAX_EXTRAPOLATION = 250;
     LateMixer
     mix(const LateMixer& other, float alpha, const ExtraParam& extra) const
     {
-        return {opool::vec2Mixer::mix(other, alpha, extra)};
+        return {PlainMixer::mix(other, alpha, extra)};
     }
 };
 
@@ -108,7 +126,7 @@ TEST(InterpolData, ContinuesWhenSamplesAreLate)
 TEST(InterpolData, ClockChange)
 {
     Interpol data;
-    opool::vec2Mixer res;
+    PlainMixer res;
     data.addSample(at(1.0f), 100000000);
     data.addSample(at(2.0f), 1000);
     data.addSample(at(4.0f), 2000);
@@ -139,6 +157,35 @@ TEST(OpoolClient, SlotReuseKeepsOldObject)
     pool.deleteOutdated(2500);
     EXPECT_EQ(pool.size(), 1u);
     EXPECT_TRUE(getPos(pool, b, 2500, x));
+}
+
+// A late update must not hide existing objects, but destroyed ones are gone
+TEST(OpoolClient, LateSnapshotDoesNotBlink)
+{
+    ProjPool pool;
+    const GenericHandle32 alive{.idx = 1, .gen = 1};
+    const GenericHandle32 hit{.idx = 2, .gen = 1};
+    const long t = TIM_1S;
+    const long dt = 33000;
+    for (long i = 0; i < 2; ++i)
+    {
+        pool.updateObject(alive, sample(10.0f * i, t + i * dt));
+        pool.updateObject(hit, sample(10.0f * i, t + i * dt));
+        pool.setSnapshotTime(t + i * dt);
+    }
+    pool.updateObject(hit, sample(13.0f, t + dt + 10000), true);
+    float x;
+    // Late: continues its movement, but not forever
+    ASSERT_TRUE(getPos(pool, alive, t + 3 * dt, x));
+    EXPECT_NEAR(x, 30.0f, 0.01f);
+    EXPECT_FALSE(getPos(pool, alive, t + dt + 250001, x));
+    // Not through the target
+    EXPECT_TRUE(getPos(pool, hit, t + dt + 10000, x));
+    EXPECT_FALSE(getPos(pool, hit, t + dt + 10001, x));
+    // Not in the next snapshot: collected or not visible anymore
+    pool.setSnapshotTime(t + 2 * dt);
+    EXPECT_TRUE(getPos(pool, alive, t + dt, x));
+    EXPECT_FALSE(getPos(pool, alive, t + dt + 1, x));
 }
 
 TEST(EventQueue, SortedAndDelayed)
@@ -330,6 +377,80 @@ TEST(ItemClaim, OnlyForGrabbingShip)
     const long later = opool::ItemClaim::kGrabTime;
     EXPECT_FALSE(claim.isGrabbed(later));
     EXPECT_TRUE(claim.canCollect(friendly, faction, later));
+}
+
+TEST(ItemClaim, OnlyForRecipient)
+{
+    const GenericHandle faction(1, 1);
+    const ecs::EntityId supplier(3, 1);
+    const ecs::EntityId recipient(4, 1);
+    const ecs::EntityId other(5, 1);
+    opool::ItemClaim claim;
+    claim.reserve(faction, 0, 10 * TIM_1S);
+    claim.grab(supplier, 0);
+    claim.deliver(recipient, 0);
+    EXPECT_TRUE(claim.isDeliveredTo(recipient, 1));
+    EXPECT_FALSE(claim.isDeliveredTo(other, 1));
+    EXPECT_TRUE(claim.canCollect(recipient, faction, 1));
+    EXPECT_FALSE(claim.canCollect(supplier, faction, 1));
+    EXPECT_FALSE(claim.canCollect(other, faction, 1));
+    // The recipient is full
+    claim.endDelivery();
+    EXPECT_FALSE(claim.isDeliveredTo(recipient, 1));
+    EXPECT_TRUE(claim.canCollect(other, faction, 1));
+}
+
+TEST(CollectFilter, BlocksOnlySelectedItems)
+{
+    const GenericHandle iron(1, 1);
+    const GenericHandle gold(2, 1);
+    ecs::CollectFilter filter;
+    EXPECT_TRUE(filter.accepts(iron));
+    filter.set(iron, false);
+    filter.set(iron, false);
+    EXPECT_FALSE(filter.accepts(iron));
+    EXPECT_TRUE(filter.accepts(gold));
+    EXPECT_EQ(filter.blocked.size(), 1u);
+    filter.set(iron, true);
+    EXPECT_TRUE(filter.accepts(iron));
+    EXPECT_EQ(filter, ecs::CollectFilter{});
+}
+
+TEST(ShipDetails, CollectFilterSerialisation)
+{
+    shipdetails::Details details{.ship = {3, 4}, .faction = "Own"};
+    details.collectFilter = {
+        .beam = false, .drones = true, .blocked = {{1, 1}, {7, 2}}};
+    details.combat = {.tactics = ecs::AttackTactics::Strafe,
+                      .reaction = ecs::EnemyReaction::Flee,
+                      .radius = 2000.0f,
+                      .retreatHull = 25};
+    details.defaultSettings = {.kind = shipdetails::TaskKind::SectorCollect,
+                               .ownFilter = true,
+                               .filter = {.blocked = {{9, 1}}}};
+    details.tasks.push_back(
+        {.kind = shipdetails::TaskKind::Mine, .target = {5, 6}});
+
+    std::vector<uint8_t> buf;
+    bitsery::Serializer<OutputAdapter> ser{OutputAdapter(buf)};
+    shipdetails::write(ser, details);
+    const size_t size = ser.adapter().writtenBytesCount();
+
+    bitsery::Deserializer<InputAdapter> des{InputAdapter{buf.begin(), size}};
+    shipdetails::Details read;
+    ASSERT_TRUE(shipdetails::read(des, read));
+    EXPECT_EQ(read.collectFilter, details.collectFilter);
+    EXPECT_EQ(read.combat, details.combat);
+    EXPECT_TRUE(read.defaultSettings.ownFilter);
+    EXPECT_EQ(read.defaultSettings.filter, details.defaultSettings.filter);
+    ASSERT_EQ(read.tasks.size(), 1u);
+    EXPECT_EQ(read.tasks[0].kind, shipdetails::TaskKind::Mine);
+    EXPECT_EQ(read.tasks[0].target, ecs::EntityId(5, 6));
+    EXPECT_EQ(des.adapter().currentReadPos(), size);
+
+    bitsery::Deserializer<InputAdapter> cut{
+        InputAdapter{buf.begin(), size - 4}};
+    EXPECT_FALSE(shipdetails::read(cut, read));
 }
 
 TEST(StarParallax, ContinuousAtSectorBorders)
@@ -763,6 +884,94 @@ TEST(Hull, ShieldAbsorbsDamageFirst)
     EXPECT_EQ(hull.hp, 0.0f);
 }
 
+TEST(Hull, DamageTypesHaveDifferentEffects)
+{
+    const ecs::DamageFactors factors;
+    ecs::Hull hull(0, 100.0f, 30.0f, GenericHandle::Invalid());
+    const auto& energy = factors.at(def::DamageType::Energy);
+    ecs::applyDamage(hull, 10.0f, energy);
+    EXPECT_FLOAT_EQ(hull.shield, 10.0f);
+    EXPECT_FLOAT_EQ(hull.hp, 100.0f);
+    // Half of it breaks the shield, the other half hits the hull
+    ecs::applyDamage(hull, 10.0f, energy);
+    EXPECT_FLOAT_EQ(hull.shield, 0.0f);
+    EXPECT_FLOAT_EQ(hull.hp, 100.0f - 5.0f * energy.hull);
+
+    hull = ecs::Hull(0, 100.0f, 30.0f, GenericHandle::Invalid());
+    ecs::applyDamage(hull, 50.0f, factors.at(def::DamageType::Repair));
+    EXPECT_EQ(hull.shield, 30.0f);
+    EXPECT_EQ(hull.hp, 100.0f);
+}
+
+TEST(Module, BayTurretMount)
+{
+    gobj::Module module;
+    module.data =
+        gobj::mdata::Turret{.offset = {-1.0f, 0.0f}, .rot = -0.5f * M_PIf};
+    // Left side of the ship, so the outer side is -x
+    const gobj::ModuleSlot slot{.type = gobj::ModuleSlotType::BayS_Common,
+                                .pos = {-5.0f, 2.0f},
+                                .rot = M_PIf};
+    const auto mount = module.calcMount(slot);
+    EXPECT_NEAR(mount.pos.x, -4.0f, 1e-4f);
+    EXPECT_NEAR(mount.pos.y, 2.0f, 1e-4f);
+    const vec2 dir = smath::rotateVec2(vec2(0.0f, 1.0f), mount.rot);
+    EXPECT_NEAR(dir.x, -1.0f, 1e-4f);
+    EXPECT_NEAR(dir.y, 0.0f, 1e-4f);
+    const auto back = module.calcSlot(mount);
+    EXPECT_NEAR(back.pos.x, slot.pos.x, 1e-4f);
+    EXPECT_NEAR(back.pos.y, slot.pos.y, 1e-4f);
+    EXPECT_NEAR(back.rot, slot.rot, 1e-4f);
+}
+
+TEST(Hull, TurretLimitsOfSlots)
+{
+    con::ItemLib<gobj::Textures> textures;
+    con::ItemLib<gobj::Collider> colliders;
+    con::ItemLib<gobj::Race> races;
+    const auto hull = gobj::Hull::fromYaml(YAML::Load(R"(
+name: Test
+slots:
+  - {mod-type: RoofS_Common, pos: [0, 1], rot: 0, min-angle: -140, max-angle: 45}
+  - {mod-type: BayS_Common, pos: [1, 0], rot: 0}
+  - {mod-type: BayS_Common, pos: [-1, 0], rot: 180, min-angle: 10, max-angle: 200}
+)"),
+                                           textures,
+                                           colliders,
+                                           races);
+    ASSERT_EQ(hull.slots.size(), 3u);
+    EXPECT_NEAR(hull.slots[0].minAngle, smath::degToRad(-140.0f), 1e-4f);
+    EXPECT_NEAR(hull.slots[0].maxAngle, smath::degToRad(45.0f), 1e-4f);
+    // Not limited without a value
+    EXPECT_TRUE(
+        smath::isFullCircle(hull.slots[1].minAngle, hull.slots[1].maxAngle));
+    // The rest direction is always included
+    EXPECT_FLOAT_EQ(hull.slots[2].minAngle, 0.0f);
+    EXPECT_NEAR(hull.slots[2].maxAngle, M_PIf, 1e-4f);
+}
+
+TEST(Race, TagOfObjects)
+{
+    con::ItemLib<gobj::Race> races;
+    const auto race =
+        gobj::Race::fromYaml(YAML::Load("{name: Takar, description: Red}"));
+    EXPECT_EQ(race.name, "Takar");
+    EXPECT_EQ(race.description, "Red");
+    const auto handle = races.addItem(race.name, race);
+
+    con::ItemLib<gobj::Textures> textures;
+    con::ItemLib<gobj::Collider> colliders;
+    const auto read = [&](const char* yaml)
+    {
+        return gobj::Hull::fromYaml(
+                   YAML::Load(yaml), textures, colliders, races)
+            .race;
+    };
+    EXPECT_EQ(read("{name: Sliver, race: Takar}"), handle);
+    EXPECT_FALSE(read("{name: Bee}").isValid());
+    EXPECT_FALSE(read("{name: Bee, race: Unknown}").isValid());
+}
+
 TEST(Wreck, KeepsOnlyHullAndLook)
 {
     entt::registry reg;
@@ -778,8 +987,51 @@ TEST(Wreck, KeepsOnlyHullAndLook)
     EXPECT_TRUE(ecs::wreck::isWreck(reg, ship));
     ecs::wreck::stripShip(reg, ship);
     EXPECT_TRUE((reg.all_of<ecs::Hull, ecs::Collider, ecs::PhysicsBody>(ship)));
-    EXPECT_FALSE(
-        (reg.any_of<ecs::PhyThrust, ecs::Storage, ecs::tag::Selectable>(ship)));
+    EXPECT_FALSE((reg.any_of<ecs::PhyThrust, ecs::Storage>(ship)));
+    EXPECT_TRUE(reg.all_of<ecs::tag::Selectable>(ship));
+}
+
+TEST(Wreck, RemainingContentsAreKnownByTheClient)
+{
+    const GenericHandle iron{1, 1};
+    const GenericHandle gold{2, 1};
+    ecs::Wreck wreck{.hp = 100.0f, .maxHp = 100.0f, .stacks = 4.0f};
+    wreck.cargo = {{iron, 10}, {gold, 5}, {iron, 7}, {gold, 1}};
+    EXPECT_EQ(ecs::getRemainingScrap(wreck), 4u);
+    EXPECT_EQ(ecs::salvage(wreck, 25.0f), 1u);
+    EXPECT_EQ(ecs::takeCargo(wreck).size(), 1u);
+
+    vector<uint8_t> buf;
+    bitsery::Serializer<OutputAdapter> ser{OutputAdapter(buf)};
+    ser.object(wreck);
+    ser.adapter().flush();
+    bitsery::Deserializer<InputAdapter> des{
+        InputAdapter{buf.begin(), ser.adapter().currentWritePos()}};
+    ecs::Wreck received;
+    des.object(received);
+    EXPECT_EQ(des.adapter().error(), bitsery::ReaderError::NoError);
+
+    EXPECT_EQ(ecs::getRemainingScrap(received), 3u);
+    const auto cargo = ecs::getRemainingCargo(received);
+    ASSERT_EQ(cargo.size(), 2u);
+    EXPECT_EQ(cargo[0].itemHandle, gold);
+    EXPECT_EQ(cargo[0].quantity, 6u);
+    EXPECT_EQ(cargo[1].itemHandle, iron);
+    EXPECT_EQ(cargo[1].quantity, 7u);
+
+    EXPECT_EQ(ecs::salvage(wreck, 100.0f), 3u);
+    ecs::takeCargo(wreck);
+    EXPECT_EQ(ecs::getRemainingScrap(wreck), 0u);
+    EXPECT_TRUE(ecs::getRemainingCargo(wreck).empty());
+}
+
+TEST(Wreck, LargerShipsLeaveMoreScrap)
+{
+    using ecs::wreck::calcScrapStacks;
+    EXPECT_GE(calcScrapStacks(vec2(1.0f, 1.0f)), 2u);
+    EXPECT_GT(calcScrapStacks(vec2(20.0f, 40.0f)),
+              calcScrapStacks(vec2(10.0f, 20.0f)));
+    EXPECT_LE(calcScrapStacks(vec2(1000.0f, 1000.0f)), 24u);
 }
 
 TEST(Wreck, CanBeDestroyedOnce)
@@ -789,6 +1041,105 @@ TEST(Wreck, CanBeDestroyedOnce)
     EXPECT_TRUE(ecs::applyDamage(wreck, 6.0f));
     EXPECT_EQ(wreck.hp, 0.0f);
     EXPECT_FALSE(ecs::applyDamage(wreck, 6.0f));
+}
+
+TEST(Wreck, SalvagingSetsAllScrapFree)
+{
+    ecs::Wreck wreck{.hp = 50.0f, .maxHp = 50.0f, .stacks = 9.0f};
+    uint32_t stacks = ecs::salvage(wreck, 25.0f);
+    EXPECT_EQ(stacks, 4u);
+    EXPECT_FLOAT_EQ(wreck.getHealth(), 0.5f);
+    for (int i = 0; i < 300; ++i)
+    {
+        stacks += ecs::salvage(wreck, 0.1f);
+    }
+    EXPECT_EQ(wreck.hp, 0.0f);
+    EXPECT_EQ(stacks, 9u);
+    EXPECT_EQ(ecs::salvage(wreck, 10.0f), 0u);
+}
+
+TEST(Wreck, ShotPartsHaveNoScrap)
+{
+    ecs::Wreck wreck{.hp = 100.0f, .maxHp = 100.0f, .stacks = 10.0f};
+    ecs::applyDamage(wreck, 50.0f);
+    EXPECT_EQ(ecs::salvage(wreck, 100.0f), 5u);
+}
+
+TEST(Wreck, CargoIsSetFreeBitByBit)
+{
+    ecs::Wreck wreck{.hp = 100.0f, .maxHp = 100.0f};
+    ecs::wreckcargo::addStacks(wreck.cargo, {1, 1}, 95, 100);
+    ASSERT_EQ(wreck.cargo.size(), 10u);
+    EXPECT_TRUE(ecs::takeCargo(wreck).empty());
+    uint32_t quantity = 0;
+    for (int i = 0; i < 7; ++i)
+    {
+        ecs::applyDamage(wreck, 15.0f);
+        const auto stacks = ecs::takeCargo(wreck);
+        EXPECT_LE(stacks.size(), 2u);
+        for (const auto& stack : stacks)
+        {
+            quantity += stack.quantity;
+        }
+    }
+    EXPECT_EQ(quantity, 95u);
+    EXPECT_TRUE(ecs::takeCargo(wreck).empty());
+}
+
+TEST(Wreck, CargoSplit)
+{
+    std::minstd_rand rng(1);
+    const auto random = [&rng]()
+    { return std::uniform_real_distribution<float>(0.0f, 0.999f)(rng); };
+    for (const uint32_t quantity : {1u, 7u, 1000u})
+    {
+        constexpr int kNum = 4000;
+        double lost = 0.0;
+        double spilled = 0.0;
+        for (int i = 0; i < kNum; ++i)
+        {
+            const auto split =
+                ecs::wreckcargo::split(quantity, 0.6f, 0.3f, random);
+            ASSERT_EQ(split.lost + split.spilled + split.kept, quantity);
+            lost += double(split.lost) / quantity / kNum;
+            spilled += double(split.spilled) / quantity / kNum;
+        }
+        EXPECT_NEAR(lost, 0.6, 0.03) << quantity;
+        EXPECT_NEAR(spilled, 0.12, 0.03) << quantity;
+    }
+}
+
+TEST(Wreck, LargeCargoHasFewStacks)
+{
+    vector<ecs::StorageSlot> stacks;
+    ecs::wreckcargo::addStacks(stacks, {1, 1}, 100003, 12);
+    ecs::wreckcargo::addStacks(stacks, {1, 1}, 0, 12);
+    EXPECT_EQ(stacks.size(), 12u);
+    uint32_t quantity = 0;
+    for (const auto& stack : stacks)
+    {
+        quantity += stack.quantity;
+    }
+    EXPECT_EQ(quantity, 100003u);
+}
+
+TEST(Wreck, StateEvent)
+{
+    std::vector<uint8_t> buffer;
+    bitsery::Serializer<OutputAdapter> ser{OutputAdapter(buffer)};
+    event::writeEvent(
+        ser,
+        {.time = 5,
+         .sectorId = 2,
+         .data = event::WreckState{.entity = {3, 4}, .health = 0.25f}});
+    ser.adapter().flush();
+    bitsery::Deserializer<InputAdapter> des{
+        InputAdapter(buffer.begin(), ser.adapter().writtenBytesCount())};
+    event::Event read;
+    ASSERT_TRUE(event::readEvent(des, read));
+    const auto& state = std::get<event::WreckState>(read.data);
+    EXPECT_EQ(state.entity, (ecs::EntityId{3, 4}));
+    EXPECT_FLOAT_EQ(state.health, 0.25f);
 }
 
 TEST(Wreck, BarrelKeepsDirection)

@@ -29,6 +29,7 @@ class UserInterface;
 #include <lib-item.hpp>
 #include <lib-modules.hpp>
 #include <lib-projectile.hpp>
+#include <lib-race.hpp>
 #include <lib-recipes.hpp>
 #include <lib-sfx.hpp>
 #include <lib-station-part.hpp>
@@ -147,6 +148,7 @@ struct MappedTexture
 {
 #ifdef CLIENT
     gfx::TextureHandle texHandle;
+    string path;  // of the image file, for the UI
 #endif
 };
 
@@ -182,6 +184,11 @@ class ModManager
     bool loadMods(PtrHandles& ptrHandles);
     bool checkDependencies(std::vector<std::string>& modList,
                            const std::string& modDir);
+    /** Names of the textures in the folders `textures/factions` of all mods */
+    const vector<string>& getFactionLogos() const
+    {
+        return factionLogos;
+    }
     ResourceMap& getResourceMap()
     {
         return resourceMap;
@@ -237,6 +244,10 @@ class ModManager
     con::ItemLib<gobj::Beam>& getBeamLib()
     {
         return beamLib;
+    }
+    con::ItemLib<gobj::Race>& getRaceLib()
+    {
+        return raceLib;
     }
     con::ItemLib<gobj::ShipRecipe>& getShipRecipeLib()
     {
@@ -294,6 +305,10 @@ class ModManager
     bool loadGameLibs(PtrHandles& ptrHandles, const ModInfo& modInfo);
     /** Load one YAML game-objects file. Dependencies pass must run before
      * GameObjects for the same mod. */
+    /** Until all files of a mod are loaded, children can be in any of them */
+    std::vector<std::pair<std::string, YAML::Node>> parentAsteroids;
+    void loadAsteroidChildren();
+
     enum class GameLibLoadPhase : uint8_t
     {
         Dependencies,
@@ -313,12 +328,14 @@ class ModManager
     con::ItemLib<Mod> modLib;
     std::vector<ModHandle> modHandles;
     ResourceMap resourceMap;
+    vector<string> factionLogos;  // sorted
 #ifdef SERVER
     const sphy::CmdLinOptionsServer& options;
 #else
     const sphy::CmdLinOptionsClient& options;
 #endif
 
+    con::ItemLib<gobj::Race> raceLib;
     con::ItemLib<gobj::Hull> hullLib;
     con::ItemLib<gobj::ModuleSlot> moduleSlotLib;
     con::ItemLib<gobj::Textures> texturesLib;

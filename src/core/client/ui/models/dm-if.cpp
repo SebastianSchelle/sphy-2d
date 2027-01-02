@@ -17,6 +17,11 @@ void DmIf::setupDataModels()
     setupTips();
     setupInteract();
     setupDebug();
+    setupShipInfo();
+    setupShipTask();
+    setupCollectFilter();
+    setupObjectInfo();
+    setupTooltip();
     // setupLoadGame();
 }
 
@@ -230,6 +235,167 @@ void DmIf::setupDebug()
                                       debug.data.getOverlays());
                               });
     }
+}
+
+void DmIf::setupShipInfo()
+{
+    auto constShipInfo = ui->getDataModel("ship-info");
+    DmWindow<DmShipInfo>::RegisterType(constShipInfo);
+    shipInfo = DmWindow<DmShipInfo>{
+        .title = "[shipinfo.title]", .movable = false, .closable = false};
+    hShipInfo = constShipInfo.GetModelHandle();
+    shipInfo.setup(constShipInfo, hShipInfo, {});
+
+    auto& events = shipInfo.eventListener;
+    events.registerOnclickFun(
+        DmShipInfo::kEjectId,
+        [this](const vector<string>& args)
+        {
+            int idx = 0;
+            int gen = 0;
+            if (args.size() == 2 && tryParseInt(args[0], idx)
+                && tryParseInt(args[1], gen))
+            {
+                ptrHandle->model->ejectCargo(
+                    GenericHandle{(uint16_t)idx, (uint16_t)gen});
+            }
+        });
+    events.registerOnclickFun(
+        DmShipInfo::kConfigId,
+        [this](const vector<string>&)
+        {
+            if (auto values = ptrHandle->model->getShipTaskValues())
+            {
+                shipTask.data.setValues(std::move(*values));
+                hShipTask.DirtyAllVariables();
+                ui->shipTaskShow();
+            }
+        });
+    events.registerOnchangeFun(DmShipInfo::kTurretId,
+                               [this]() { applyGroupChanges(); });
+    events.registerOnclickFun(
+        DmShipInfo::kGroupId,
+        [this](const vector<string>& args)
+        {
+            if (args.size() != 2)
+            {
+                return;
+            }
+            if (const auto change =
+                    shipInfo.data.selectGroup(args[0], args[1], tim::nowU()))
+            {
+                ptrHandle->model->assignTurret(change->module, change->group);
+                hShipInfo.DirtyVariable("win");
+            }
+        });
+    events.registerOnchangeFun(CombatSettings::kId,
+                               [this]()
+                               {
+                                   if (shipInfo.data.updateCombat(tim::nowU()))
+                                   {
+                                       ptrHandle->model->setCombat(
+                                           shipInfo.data.values.combat);
+                                       hShipInfo.DirtyVariable("win");
+                                   }
+                               });
+    events.registerOnclickFun(DmShipInfo::kFilterId,
+                              [this](const vector<string>&)
+                              { ui->collectFilterShow(); });
+}
+
+void DmIf::applyGroupChanges()
+{
+    const auto changes = shipInfo.data.takeGroupChanges(tim::nowU());
+    for (const auto& [group, settings] : changes)
+    {
+        ptrHandle->model->configureTurretGroup(group, settings);
+    }
+    if (!changes.empty())
+    {
+        hShipInfo.DirtyVariable("win");
+    }
+}
+
+void DmIf::setupShipTask()
+{
+    auto constShipTask = ui->getDataModel("ship-task");
+    DmWindow<DmShipTask>::RegisterType(constShipTask);
+    shipTask = DmWindow<DmShipTask>{
+        .title = "[shiptask.title]", .movable = true, .closable = true};
+    hShipTask = constShipTask.GetModelHandle();
+    shipTask.setup(constShipTask,
+                   hShipTask,
+                   {.onClose = [this]() { ui->shipTaskHide(); }});
+
+    auto& events = shipTask.eventListener;
+    events.registerOnchangeFun(DmShipTask::kChangeId,
+                               [this]()
+                               {
+                                   shipTask.data.update();
+                                   hShipTask.DirtyVariable("win");
+                               });
+    events.registerOnclickFun(DmShipTask::kFilterId,
+                              [this](const vector<string>& args)
+                              {
+                                  shipTask.data.toggleFilter(args);
+                                  hShipTask.DirtyVariable("win");
+                              });
+    events.registerOnclickFun(DmShipTask::kSupplyId,
+                              [this](const vector<string>& args)
+                              {
+                                  shipTask.data.toggleSupply(args);
+                                  hShipTask.DirtyVariable("win");
+                              });
+    events.registerOnclickFun(DmShipTask::kCancelId,
+                              [this](const vector<string>&)
+                              { ui->shipTaskHide(); });
+    events.registerOnclickFun(DmShipTask::kOkId,
+                              [this](const vector<string>&)
+                              {
+                                  ptrHandle->model->setDefaultTask(
+                                      shipTask.data.getSettings());
+                                  ui->shipTaskHide();
+                              });
+}
+
+void DmIf::setupCollectFilter()
+{
+    auto constFilter = ui->getDataModel("collect-filter");
+    DmWindow<DmCollectFilter>::RegisterType(constFilter);
+    collectFilter = DmWindow<DmCollectFilter>{
+        .title = "[shipinfo.collect]", .movable = true, .closable = true};
+    hCollectFilter = constFilter.GetModelHandle();
+    collectFilter.setup(constFilter,
+                        hCollectFilter,
+                        {.onClose = [this]() { ui->collectFilterHide(); }});
+    collectFilter.eventListener.registerOnclickFun(
+        DmCollectFilter::kToggleId,
+        [this](const vector<string>& args)
+        {
+            if (collectFilter.data.toggle(args, tim::nowU()))
+            {
+                ptrHandle->model->setCollectFilter(
+                    collectFilter.data.values.filter);
+                hCollectFilter.DirtyVariable("win");
+            }
+        });
+}
+
+void DmIf::setupObjectInfo()
+{
+    auto constObjectInfo = ui->getDataModel("object-info");
+    DmWindow<DmObjectInfo>::RegisterType(constObjectInfo);
+    objectInfo = DmWindow<DmObjectInfo>{.movable = false, .closable = false};
+    hObjectInfo = constObjectInfo.GetModelHandle();
+    objectInfo.setup(constObjectInfo, hObjectInfo, {});
+}
+
+void DmIf::setupTooltip()
+{
+    auto constTooltip = ui->getDataModel("tooltip");
+    constTooltip.RegisterArray<vector<string>>();
+    constTooltip.Bind("lines", &tooltip.lines);
+    hTooltip = constTooltip.GetModelHandle();
 }
 
 // void DmIf::setupLoadGame()

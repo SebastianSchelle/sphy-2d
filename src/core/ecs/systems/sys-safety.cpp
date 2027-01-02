@@ -2,6 +2,7 @@
 #include "comp-collavoid.hpp"
 #include "comp-ident.hpp"
 #include "sys-collavoid.hpp"
+#include "tight-path.hpp"
 #include <algorithm>
 #include <sys-safety.hpp>
 #include <world.hpp>
@@ -14,6 +15,17 @@ namespace ecs
 static bool avoidanceEnabled = true;
 static avoid::Params avoidParams;
 static size_t maxObstacles = 48;
+static bool tightSpacesEnabled = true;
+
+/** Way through a tight space */
+struct tight::Route
+{
+    Path path;
+    size_t progress = 0;
+    float restWay;  // from the end of the path to the target [m]
+    vec2 target;    // changes of it end the route
+    def::SectorPos sector;
+};
 
 void initSafety(const cfg::ConfigManager& config)
 {
@@ -26,6 +38,8 @@ void initSafety(const cfg::ConfigManager& config)
         .emergencyTime =
             CFG_FLOAT(config, 2.0f, CFG_PATH_MANEUVER, "emergency-time"),
     };
+    tightSpacesEnabled =
+        CFG_FLOAT(config, 1.0f, CFG_PATH_MANEUVER, "tight-spaces") > 0.0f;
     maxObstacles = std::max(
         1.0f, CFG_FLOAT(config, 48.0f, CFG_PATH_MANEUVER, "max-obstacles"));
 }
@@ -256,6 +270,235 @@ static float calcBlockedRadius(const avoid::Ship& ship,
     return radius;
 }
 
+/** Faster objects are left to the normal avoidance [m/s] */
+constexpr float kMaxRouteObstacleSpd = 3.0f;
+
+/** Convex parts of the shape */
+static std::vector<tight::Polygon>
+readParts(const SafetyArgs& args, entt::entity entity, bool inWorld)
+{
+    const auto* collider = args.reg->try_get<Collider>(entity);
+    const auto* def =
+        collider ? collider->getColliderDef(args.ptrHandle->colliderLib)
+                 : nullptr;
+    const auto* tr = args.reg->try_get<Transform>(entity);
+    const auto* trCache = args.reg->try_get<TransformCache>(entity);
+    if (!def || !tr || !trCache)
+    {
+        return {};
+    }
+    auto parts = def->parts;
+    if (inWorld)
+    {
+        for (auto& part : parts)
+        {
+            for (auto& v : part)
+            {
+                v = tr->pos + smath::rotateVec2(v, trCache->s, trCache->c);
+            }
+        }
+    }
+    return parts;
+}
+
+/** Searches a way with the real shapes, false if there is none */
+static bool
+planRoute(const SafetyArgs& args, const avoid::Ship& ship, CollAvoid& collAvoid)
+{
+    // The search takes up to 3 ms, the others have to wait for the next ticks
+    constexpr uint32_t kMaxPlans = 1;
+    constexpr uint32_t kPlanInterval = 120;
+    constexpr size_t kMaxShapes = 300;
+    static thread_local uint32_t planFrame = 0;
+    static thread_local uint32_t numPlans = 0;
+    static thread_local tight::Planner planner;
+    const uint32_t frame = args.ptrHandle->frameCnt;
+    if (planFrame != frame)
+    {
+        planFrame = frame;
+        numPlans = 0;
+    }
+    if (numPlans >= kMaxPlans)
+    {
+        return collAvoid.route != nullptr;  // again in the next run
+    }
+    ++numPlans;
+    collAvoid.nextPlanFrame = frame + kPlanInterval;
+
+    const auto body =
+        tight::Body::fromParts(readParts(args, args.entity, false));
+    std::vector<std::pair<float, entt::entity>> others;
+    con::AABB area{.lower = ship.pos, .upper = ship.pos};
+    area.fatten(tight::Planner::calcRange(body) + body.radius);
+    args.sector->queryBroadphase(
+        area,
+        [&](const world::BpUserData& data)
+        {
+            if (data.type != world::BpUserType::Ecs
+                || data.data.ent == args.entity)
+            {
+                return;
+            }
+            if (const auto* tr = args.reg->try_get<Transform>(data.data.ent))
+            {
+                others.emplace_back(glm::distance(tr->pos, ship.pos),
+                                    data.data.ent);
+            }
+        });
+    // The nearest are the most important ones
+    std::ranges::sort(others);
+    std::vector<tight::Polygon> shapes;
+    for (const auto& [dist, other] : others)
+    {
+        const auto* phy = args.reg->try_get<PhysicsBody>(other);
+        if ((phy && glm::length(phy->vel) > kMaxRouteObstacleSpd)
+            || !canCollide(*args.reg, args.entity, other, args.ptrHandle)
+            || isFollowing(*args.reg, other, args.entity))
+        {
+            continue;
+        }
+        auto parts = readParts(args, other, true);
+        std::ranges::move(parts, std::back_inserter(shapes));
+        if (shapes.size() >= kMaxShapes)
+        {
+            break;
+        }
+    }
+    auto path = planner.plan(
+        body,
+        {.pos = ship.pos, .rot = args.reg->get<Transform>(args.entity).rot},
+        ship.target,
+        ship.targetRadius,
+        shapes,
+        {});
+    if (path.size() < 2)
+    {
+        collAvoid.route.reset();
+        return false;
+    }
+    collAvoid.route = std::make_shared<tight::Route>(
+        tight::Route{.path = std::move(path),
+                     .restWay = planner.getRestWay(),
+                     .target = ship.target,
+                     .sector = args.reg->get<SectorId>(args.entity).coord});
+    return true;
+}
+
+/** Sets the override, false if the route is finished or can not be used now */
+static bool followRoute(const SafetyArgs& args,
+                        const avoid::Ship& ship,
+                        const std::vector<avoid::Obstacle>& obstacles,
+                        CollAvoid& collAvoid)
+{
+    constexpr float kMaxTargetMove = 20.0f;    // [m]
+    constexpr float kFastObstacleTime = 1.5f;  // [s]
+    constexpr float kMaxSpd = 30.0f;           // [m/s]
+    constexpr float kMinRestWay = 20.0f;       // [m]
+    const uint32_t frame = args.ptrHandle->frameCnt;
+    const auto coord = args.reg->get<SectorId>(args.entity).coord;
+    if (!collAvoid.route)
+    {
+        return false;
+    }
+    if (collAvoid.route->sector != coord
+        || glm::distance(collAvoid.route->target, ship.target) > kMaxTargetMove)
+    {
+        collAvoid.route.reset();
+        return false;
+    }
+    // Others may have moved
+    if (frame >= collAvoid.nextPlanFrame && !planRoute(args, ship, collAvoid))
+    {
+        return false;
+    }
+    for (const auto& obst : obstacles)
+    {
+        if (glm::length(obst.vel) > kMaxRouteObstacleSpd
+            && con::AABB::timeToOverlap(
+                ship.aabb, obst.aabb, obst.vel - ship.vel, kFastObstacleTime))
+        {
+            return false;
+        }
+    }
+    // The path ends at the border of the searched area
+    if (collAvoid.route->progress + 2 >= collAvoid.route->path.size()
+        && collAvoid.route->restWay > ship.targetRadius + kMinRestWay
+        && !planRoute(args, ship, collAvoid))
+    {
+        return false;
+    }
+    auto& route = *collAvoid.route;
+    const float rot = args.reg->get<Transform>(args.entity).rot;
+    const auto cmd = tight::follow(route.path,
+                                   route.progress,
+                                   ship.pos,
+                                   rot,
+                                   std::min(ship.maxAcc.x, ship.maxAcc.y),
+                                   std::min(ship.maxSpd, kMaxSpd));
+    // The rest is nearly straight: the normal avoidance is faster
+    constexpr float kMaxDetour = 1.1f;
+    float rest =
+        route.restWay + glm::distance(route.path[route.progress].pos, ship.pos);
+    float clearance = 1e9f;
+    for (size_t i = route.progress; i < route.path.size(); ++i)
+    {
+        clearance = std::min(clearance, route.path[i].clearance);
+        if (i > route.progress)
+        {
+            rest += glm::distance(route.path[i].pos, route.path[i - 1].pos);
+        }
+    }
+    const bool isOpen =
+        clearance > avoidParams.safetyDist
+        && rest < kMaxDetour * glm::distance(ship.pos, ship.target)
+                      + ship.targetRadius
+        && avoid::chooseManeuver(ship, obstacles, avoidParams, {.active = true})
+                   .type
+               == avoid::Maneuver::Type::Direct;
+    if (cmd.finished || isOpen)
+    {
+        collAvoid.route.reset();
+        return false;
+    }
+    collAvoid.routeFrames += collAvoid.nextRunFrame - frame;
+    args.moveCtrl.override = MoveCtrl::Override{
+        .pos = {.pos = coord, .sectorPos = cmd.pos},
+        .maxSpd = cmd.speed,
+        .turn = false,
+        .side = 0,
+        .emergency = false,
+        .endFrame = collAvoid.nextRunFrame + 30,
+        .rot = cmd.rot,
+    };
+    return true;
+}
+
+/** True if the ship evades for a long time, but does not get closer */
+static bool updateProgress(const SafetyArgs& args,
+                           const avoid::Ship& ship,
+                           CollAvoid& collAvoid)
+{
+    constexpr float kMaxTargetMove = 20.0f;  // [m]
+    constexpr float kMinProgress = 2.0f;     // [m]
+    constexpr uint32_t kMaxFrames = 180;
+    const uint32_t frame = args.ptrHandle->frameCnt;
+    const float dist = glm::distance(ship.pos, ship.target);
+    const bool newTarget =
+        glm::distance(ship.target, collAvoid.lastTarget) > kMaxTargetMove;
+    if (newTarget)
+    {
+        collAvoid.routeFrames = 0;
+        collAvoid.lastTarget = ship.target;
+    }
+    if (newTarget || dist < collAvoid.bestDist - kMinProgress
+        || !args.moveCtrl.override)
+    {
+        collAvoid.bestDist = dist;
+        collAvoid.bestFrame = frame;
+    }
+    return frame - collAvoid.bestFrame > kMaxFrames;
+}
+
 static void avoidCollisions(const SafetyArgs& args)
 {
     auto& moveCtrl = args.moveCtrl;
@@ -276,6 +519,7 @@ static void avoidCollisions(const SafetyArgs& args)
         moveCtrl.override.reset();
         moveCtrl.blockedRadius = 0.0f;
         collAvoid.canEvade = true;
+        collAvoid.route.reset();
         return;
     }
 
@@ -293,6 +537,13 @@ static void avoidCollisions(const SafetyArgs& args)
     // A moving target can not be reached now, look ahead
     ship.target += targetVel * avoidParams.horizon;
 
+    const bool isStuck = updateProgress(args, ship, collAvoid);
+    if (followRoute(args, ship, obstacles, collAvoid))
+    {
+        collAvoid.canEvade = false;  // others have to evade
+        return;
+    }
+
     const bool emergency = (active && moveCtrl.override->emergency)
                            || avoid::isEmergency(ship, obstacles, avoidParams);
     avoid::Running last{.active = active, .emergency = emergency};
@@ -307,6 +558,19 @@ static void avoidCollisions(const SafetyArgs& args)
     if (maneuver.type == avoid::Maneuver::Type::Direct)
     {
         moveCtrl.override.reset();
+        return;
+    }
+    // Places in a formation and in a fight move all the time
+    const bool isFixedTarget = moveCtrl.moveMode == MoveCtrl::MoveMode::MoveTo
+                               || (moveCtrl.follow && !moveCtrl.follow->slot
+                                   && !moveCtrl.follow->stance);
+    if (tightSpacesEnabled && isFixedTarget && !collAvoid.route
+        && frame >= collAvoid.nextPlanFrame
+        && (!maneuver.safe || isStuck
+            || maneuver.type == avoid::Maneuver::Type::Brake)
+        && planRoute(args, ship, collAvoid)
+        && followRoute(args, ship, obstacles, collAvoid))
+    {
         return;
     }
     moveCtrl.override = MoveCtrl::Override{

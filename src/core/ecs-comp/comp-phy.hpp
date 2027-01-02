@@ -200,15 +200,15 @@ struct Collider
         float s,
         con::ItemLib<gobj::Collider>* colliderLib = nullptr) const
     {
-        const auto* verts = getVertices(colliderLib);
-        if (!verts || verts->size() < 3)
+        const auto* def = getColliderDef(colliderLib);
+        if (!def)
         {
             return false;
         }
         const float dx = worldPoint.x - tr.pos.x;
         const float dy = worldPoint.y - tr.pos.y;
         const vec2 local(c * dx + s * dy, -s * dx + c * dy);
-        return sat2d::pointInConvex(local, *verts);
+        return sat2d::pointInParts(local, def->vertices, def->parts);
     }
 
     bool isPointInsideWorld(
@@ -258,48 +258,46 @@ inline std::optional<Contact> collideCollidersWorld(const Collider& c1,
                                                     const Transform& t2,
                                                     const TransformCache& tc2)
 {
-    const auto* v1 = c1.getVertices(c1Def);
-    const auto* v2 = c2.getVertices(c2Def);
-    if (!v1 || !v2)
+    if (!c1Def || !c2Def)
     {
         return std::nullopt;
     }
-    const size_t n1 = v1->size();
-    const size_t n2 = v2->size();
-    if (n1 < 3 || n2 < 3)
-    {
-        return std::nullopt;
-    }
-
     thread_local std::vector<vec2> w1;
     thread_local std::vector<vec2> w2;
-    w1.resize(n1);
-    w2.resize(n2);
-
-    for (size_t i = 0; i < n1; ++i)
-    {
-        const vec2& v = (*v1)[i];
-        w1[i].x = tc1.c * v.x - tc1.s * v.y + t1.pos.x;
-        w1[i].y = tc1.s * v.x + tc1.c * v.y + t1.pos.y;
-    }
-    for (size_t i = 0; i < n2; ++i)
-    {
-        const vec2& v = (*v2)[i];
-        w2[i].x = tc2.c * v.x - tc2.s * v.y + t2.pos.x;
-        w2[i].y = tc2.s * v.x + tc2.c * v.y + t2.pos.y;
-    }
-
+    sat2d::translateVertices(c1Def->vertices, w1, t1.pos, tc1.c, tc1.s);
+    sat2d::translateVertices(c2Def->vertices, w2, t2.pos, tc2.c, tc2.s);
     vec2 n;
     float pen;
     if (!sat2d::convexConvexMTV(w1, w2, n, pen))
     {
         return std::nullopt;
     }
-    Contact c;
-    c.normal = n;
-    c.penetration = pen;
-    c.contact = sat2d::convexContactPoints(w1, w2, n);
-    return c;
+    if (c1Def->parts.size() == 1 && c2Def->parts.size() == 1)
+    {
+        return Contact{.normal = n,
+                       .penetration = pen,
+                       .contact = sat2d::convexContactPoints(w1, w2, n)};
+    }
+    // The deepest contact of all parts. At the seam between two parts, this is
+    // the one which pushes outwards and not along the surface
+    std::optional<Contact> deepest;
+    for (const auto& part1 : c1Def->parts)
+    {
+        sat2d::translateVertices(part1, w1, t1.pos, tc1.c, tc1.s);
+        for (const auto& part2 : c2Def->parts)
+        {
+            sat2d::translateVertices(part2, w2, t2.pos, tc2.c, tc2.s);
+            if (sat2d::convexConvexMTV(w1, w2, n, pen)
+                && (!deepest || pen > deepest->penetration))
+            {
+                deepest =
+                    Contact{.normal = n,
+                            .penetration = pen,
+                            .contact = sat2d::convexContactPoints(w1, w2, n)};
+            }
+        }
+    }
+    return deepest;
 }
 
 #define SER_COLLIDER                                                           \
@@ -505,6 +503,8 @@ struct PhyThrust
     // which has no effect anymore, because the ship has its highest speed. The
     // other values are already reset at this time.
     glm::vec2 thrustApplied = {0.0f, 0.0f};
+    // Already taken from the storage, see fuel.hpp. Only known by the server
+    float fuelReserve = 0.0f;
 
     void setThrustLocal(vec2 th, Transform& tr)
     {
@@ -672,6 +672,7 @@ struct MoveCtrl
         bool emergency;  // others which have to give way did not
         uint32_t endFrame;
         uint8_t function = 0;
+        std::optional<float> rot = std::nullopt;  // instead of turn
     };
 
     /** Target of MoveMode::Follow */

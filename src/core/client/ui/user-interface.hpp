@@ -112,6 +112,22 @@ class UserInterface
     void interactHide();
     /** Closes the context menu and runs the action of the clicked entry. */
     void interactTrigger(size_t index);
+    /** Info window of the selected ship. Does not take the focus. */
+    void shipInfoShow();
+    void shipInfoHide();
+    void setShipInfo(ShipInfoValues&& values);
+    void setCollectFilter(DmCollectFilter::Values&& values);
+    /** Info window of a selected asteroid, wreck or item, hidden without values
+     */
+    void setObjectInfo(std::optional<DmObjectInfo>&& values);
+    void shipTaskShow();
+    void shipTaskHide();
+    void collectFilterShow();
+    void collectFilterHide();
+    /** Of the element under the pointer, empty: none */
+    string getHoveredTooltip() const;
+    /** Shows a text next to the pointer, hidden without lines */
+    void setTooltip(const vec2& pos, vector<string>&& lines);
     void showConnecting();
     void hideConnecting();
     void hideTabListMap();

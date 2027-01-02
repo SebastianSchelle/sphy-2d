@@ -91,6 +91,9 @@ class ClientInfo
     uint16_t dbgOverlays = 0;  // subscribed overlays, see debug-draw.hpp
     long lastClientUpdTaskPaths = 0;           // 0: as soon as possible
     std::vector<ecs::EntityId> taskPathShips;  // subscribed, see task-path.hpp
+    long lastClientUpdShipDetails = 0;         // 0: as soon as possible
+    // subscribed, see ship-details.hpp
+    ecs::EntityId shipDetailsShip = ecs::EntityId::Invalid();
     ThirdPersonControl thirdPersonControl;
     uint8_t controlReleaseId = 0;      // see ThirdPersonControl
     ecs::EntityId playerTurretEntity;  // ship whose turrets are controlled

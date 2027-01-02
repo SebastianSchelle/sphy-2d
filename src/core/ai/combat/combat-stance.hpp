@@ -67,6 +67,7 @@ class CombatStance
         float range;    // of the turret with the shortest one [m]
         vec2 maxAcc;    // maneuver and main thrusters [m/s^2]
         long time;      // [us]
+        ecs::AttackDistance distance = ecs::AttackDistance::Medium;
     };
     struct Result
     {
@@ -85,8 +86,8 @@ class CombatStance
         constexpr float kMargin = 30.0f;  // between both ships [m]
         const bool keepRange = tactics == AttackTactics::KeepRange;
         const float band = (keepRange ? 0.15f : 0.05f) * s.range;
-        Result result{.dist =
-                          std::max(0.75f * s.range, s.size + kMargin + band),
+        Result result{.dist = std::max(getRangePart(s.distance) * s.range,
+                                       s.size + kMargin + band),
                       .stance = {.band = band}};
         auto& stance = result.stance;
         if (keepRange)
@@ -141,6 +142,20 @@ class CombatStance
     }
 
   private:
+    /** Part of the weapon range, the band of the tactics has to fit into it */
+    static float getRangePart(ecs::AttackDistance distance)
+    {
+        switch (distance)
+        {
+            case ecs::AttackDistance::Close:
+                return 0.45f;
+            case ecs::AttackDistance::Far:
+                return 0.85f;
+            default:
+                return 0.75f;
+        }
+    }
+
     /** With enough thrust left to correct the distance */
     static float calcOrbitSpd(float acc, float dist, float maxSpd)
     {

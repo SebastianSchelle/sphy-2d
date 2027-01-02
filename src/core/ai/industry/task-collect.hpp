@@ -1,6 +1,7 @@
 #ifndef TASK_COLLECT_HPP
 #define TASK_COLLECT_HPP
 
+#include <comp-collect-filter.hpp>
 #include <optional>
 #include <task-basic.hpp>
 
@@ -15,6 +16,13 @@ struct SectorCollect
     TASK_HEADER("sector-collect", 60);
     TaskFunResult function(TaskFunArgs* args);
 
+    struct Config
+    {
+        WorkArea area;
+        // Only the items, without it the filter of the ship is used
+        std::optional<ecs::CollectFilter> filter;
+    };
+    Config config;
     struct State
     {
         std::optional<CollectItem> collect;

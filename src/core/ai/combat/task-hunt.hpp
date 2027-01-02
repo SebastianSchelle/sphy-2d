@@ -3,6 +3,7 @@
 
 #include <optional>
 #include <task-attack.hpp>
+#include <task-basic.hpp>
 
 namespace ai
 {
@@ -17,6 +18,7 @@ struct Hunt
 
     struct Config
     {
+        WorkArea area;
     };
     struct State
     {

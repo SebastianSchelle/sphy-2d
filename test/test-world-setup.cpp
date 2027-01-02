@@ -1,5 +1,7 @@
+#include <faction-logo.hpp>
 #include <gtest/gtest.h>
 #include <laser-charge.hpp>
+#include <set>
 #include <world-setup.hpp>
 
 using sphys::Placement;
@@ -9,6 +11,21 @@ using sphys::WorldSetup;
 static WorldSetup parse(const char* yaml)
 {
     return WorldSetup::fromYaml(YAML::Load(yaml));
+}
+
+TEST(FactionLogo, DifferentUntilAllAreUsed)
+{
+    std::set<size_t> used;
+    for (uint32_t faction = 0; faction < 12; ++faction)
+    {
+        const size_t logo = dipl::pickLogo(faction, 12);
+        EXPECT_LT(logo, 12u);
+        EXPECT_TRUE(used.insert(logo).second);
+        // Same for each client
+        EXPECT_EQ(logo, dipl::pickLogo(faction, 12));
+    }
+    EXPECT_EQ(dipl::pickLogo(12, 12), dipl::pickLogo(0, 12));
+    EXPECT_EQ(dipl::pickLogo(7, 1), 0u);
 }
 
 TEST(WorldSetup, WithoutSetup)
@@ -90,10 +107,43 @@ TEST(WorldSetup, RejectsInvalidSetups)
              "{spawn: {ships: [{player: true, count: 2}]}}",
              "{spawn: {items: [{quantity: 2}]}}",
              "{factions: [{name: Chads}]}",
+             "{spawn: {ships: [{recipe: Bee, role: combat}]}}",
+             "{spawn: {ships: [{role: dance}]}}",
+             "{spawn: {ships: [{length: [50, 20]}]}}",
+             "{spawn: {ships: [{recipe: Bee, subordinates: {ships: [{}]}}]}}",
          })
     {
         EXPECT_THROW(parse(yaml), std::runtime_error) << yaml;
     }
+}
+
+TEST(WorldSetup, RandomShipsOfARace)
+{
+    const auto setup = parse(R"(
+seed: {world-gen: random}
+factions:
+  - {id: Left, race: random}
+  - {id: Right, race: Takar, name: Red Fleet}
+  - {id: Chads}
+spawn:
+  ships:
+    - role: combat
+      length: [20, 50]
+      cargo: 30
+      subordinates: {ships: [{role: combat, count: 3}]}
+)");
+    EXPECT_TRUE(setup.randomSeed);
+    EXPECT_FALSE(parse("{seed: {world-gen: 5}}").randomSeed);
+    EXPECT_EQ(setup.factions[0].race, sphys::FactionSetup::kRandomRace);
+    EXPECT_EQ(setup.factions[0].name, "");  // the one of the race
+    EXPECT_EQ(setup.factions[1].name, "Red Fleet");
+    EXPECT_EQ(setup.factions[2].name, "Chads");
+    const auto& ship = setup.ships[0];
+    EXPECT_TRUE(ship.recipe.empty());
+    EXPECT_EQ(ship.random.role, sphys::RandomShipSetup::Role::Combat);
+    EXPECT_EQ(ship.random.length, vec2(20.0f, 50.0f));
+    EXPECT_EQ(ship.randomCargo, 30u);
+    EXPECT_EQ(ship.subordinates[0].place.count, 3u);
 }
 
 TEST(WorldSetup, ArriveModes)
@@ -125,9 +175,23 @@ TEST(WorldSetup, SectorTasks)
 {
     const auto setup = parse(
         "{spawn: {ships: [{task: sector-mine},"
-        "{task: sector-collect}]}}");
+        "{task: sector-collect}, {task: sector-salvage}]}}");
     EXPECT_EQ(setup.ships[0].task, ShipSetup::Task::SectorMine);
     EXPECT_EQ(setup.ships[1].task, ShipSetup::Task::SectorCollect);
+    EXPECT_EQ(setup.ships[2].task, ShipSetup::Task::SectorSalvage);
+    const auto support = parse(
+        "{spawn: {ships: [{task: sector-repair}, {task: sector-resupply}]}}");
+    EXPECT_EQ(support.ships[0].task, ShipSetup::Task::SectorRepair);
+    EXPECT_EQ(support.ships[1].task, ShipSetup::Task::SectorResupply);
+}
+
+TEST(WorldSetup, Wrecks)
+{
+    const auto setup = parse("{spawn: {ships: [{wreck: true}, {}]}}");
+    EXPECT_TRUE(setup.ships[0].wreck);
+    EXPECT_FALSE(setup.ships[1].wreck);
+    EXPECT_THROW(parse("{spawn: {ships: [{wreck: true, task: idle}]}}"),
+                 std::runtime_error);
 }
 
 TEST(WorldSetup, Subordinates)
@@ -242,7 +306,7 @@ TEST(WorldSetup, Turrets)
 spawn:
   ships:
     - {recipe: War Mosquito}
-    - {recipe: War Mosquito, turrets: player, hull: 0.5, shield: 0}
+    - {recipe: War Mosquito, turrets: player, hull: 0.5, shield: 0, fuel: 0}
 )");
     ASSERT_EQ(setup.ships.size(), 2);
     EXPECT_EQ(setup.ships[0].turrets, ShipSetup::Turrets::Active);
@@ -250,6 +314,10 @@ spawn:
     EXPECT_EQ(setup.ships[0].hull, 1.0f);
     EXPECT_EQ(setup.ships[1].hull, 0.5f);
     EXPECT_EQ(setup.ships[1].shield, 0.0f);
+    EXPECT_FALSE(setup.ships[0].fuel);
+    EXPECT_EQ(setup.ships[1].fuel, 0.0f);
+    EXPECT_ANY_THROW(
+        parse("{spawn: {ships: [{recipe: War Mosquito, fuel: 2}]}}"));
     EXPECT_ANY_THROW(
         parse("{spawn: {ships: [{recipe: War Mosquito, hull: 0}]}}"));
     EXPECT_ANY_THROW(

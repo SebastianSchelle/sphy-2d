@@ -6,12 +6,13 @@
 #include <bgfx/bgfx.h>
 #include <bx/math.h>
 #include <config-manager.hpp>
+#include <distant-asteroids.hpp>
 #include <item-lib.hpp>
 #include <magic_enum/magic_enum.hpp>
 #include <particle-system.hpp>
 #include <shader.hpp>
-#include <spine-integration.hpp>
 #include <space-dust.hpp>
+#include <spine-integration.hpp>
 #include <star-parallax.hpp>
 #include <texture.hpp>
 #include <vertex-defines.hpp>
@@ -297,9 +298,14 @@ class RenderEngine
     /**
      * Texture of a ship or module, with scratches, holes and fire.
      *
-     * @param damage  0..1, up to 2 for wrecks: 1 is burning, 2 is cold
-     * @param seed    0..1, for different damage of each texture
+     * The state of the ship decides how much of it is visible.
      */
+    struct ShipDamage
+    {
+        float damage;   // 0..1, up to 2 for wrecks: 1 is burning, 2 is cold
+        float removed;  // 0..1, part which was cut out of a wreck
+        float seed;     // 0..1, for different damage of each texture
+    };
     void queueShipTexRect(const glm::vec2& pos,
                           const glm::vec2& size,
                           TextureHandle textureHandle,
@@ -307,8 +313,26 @@ class RenderEngine
                           int8_t zIndex,
                           const glm::vec2& uvOffset,
                           const glm::vec2& uvScale,
-                          float damage,
-                          float seed);
+                          const ShipDamage& damage);
+    /**
+     * Logo on a ship, with the same damage as the hull below it.
+     *
+     * @param hullPos    position of the texture of the hull
+     * @param hullRot    its rotation [rad]
+     * @param offset     of the logo on this texture, not rotated [m]
+     * @param rot        of the logo on this texture [rad]
+     * @param colorABGR  alpha is the opacity
+     * @param damage     same as for the texture of the hull
+     */
+    void queueShipLogo(const glm::vec2& hullPos,
+                       float hullRot,
+                       const glm::vec2& offset,
+                       float rot,
+                       float size,
+                       TextureHandle textureHandle,
+                       int8_t zIndex,
+                       uint32_t colorABGR,
+                       const ShipDamage& damage);
     void flushQueuedTexRects();
 
     void queueSpine(const SpineDrawCommand& cmd,
@@ -356,6 +380,8 @@ class RenderEngine
     void drawSelectionFrame(const SelectionFrame& frame);
     /** @param lock  0..1, 1: snapped to a target */
     void drawCrosshair(const vec2& pos, float lock, uint32_t colorABGR);
+    /** Belts and fields of asteroids far behind all objects */
+    void drawDistantAsteroids();
     /** Dust clouds of the world, below or above all objects */
     void drawSpaceDust(bool front);
     /** Stars and drifting clouds while there is no world yet */
@@ -391,16 +417,17 @@ class RenderEngine
     void updateOrtho();
 
     bool changeRenderState(RenderState newState);
-    void allocateTransient(const bgfx::VertexLayout& layout);
+    [[nodiscard]] bool allocateTransient(const bgfx::VertexLayout& layout);
     void submitTransient();
-    void prepareTransient(const RenderState rstate,
-                          const bgfx::ViewId viewId,
-                          const bgfx::TextureHandle hTex,
-                          const ShaderHandle shader,
-                          const bgfx::VertexLayout& layout,
-                          uint64_t state,
-                          int numIdx,
-                          int numVert);
+    /** False if the buffers for this frame are full, then do not draw */
+    [[nodiscard]] bool prepareTransient(const RenderState rstate,
+                                        const bgfx::ViewId viewId,
+                                        const bgfx::TextureHandle hTex,
+                                        const ShaderHandle shader,
+                                        const bgfx::VertexLayout& layout,
+                                        uint64_t state,
+                                        int numIdx,
+                                        int numVert);
     void submitParticles(const std::vector<ParticleInstance>& particles,
                          ShaderHandle shader,
                          uint64_t state);
@@ -415,7 +442,10 @@ class RenderEngine
                       const glm::vec2& uvScale,
                       TexRectLayer layer,
                       const glm::vec2& damageSeed);
-    void allocateForTexRects();
+    void warnBufferFull();
+    /** Sprites for the next draw call, the first one is not queued anymore */
+    uint32_t countSameBatch(const TexRectDataWrapper& first) const;
+    bool allocateForTexRects(uint32_t count);
     void submitTexRects();
     void flushQueuedTexRect();
 
@@ -451,6 +481,7 @@ class RenderEngine
     bgfx::UniformHandle u_time = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_starOffset = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_dust = BGFX_INVALID_HANDLE;
+    bgfx::UniformHandle u_rocks = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_grid = BGFX_INVALID_HANDLE;
     bgfx::UniformHandle u_transform = BGFX_INVALID_HANDLE;
 
@@ -502,6 +533,9 @@ class RenderEngine
     bgfx::TransientIndexBuffer tibGen;
     uint32_t trsIndCnt = 0;
     uint32_t trsVertCnt = 0;
+    uint32_t trsIndStart = 0;    // already submitted
+    uint32_t trsLayoutHash = 0;  // 0: no buffer
+    long lastBufferWarning = 0;
 
     bgfx::TextureHandle currTex = BGFX_INVALID_HANDLE;
     bgfx::ViewId currViewId = kWorldView;
@@ -521,6 +555,8 @@ class RenderEngine
                         float metersPerPx,
                         float strength);
 
+    float distantAsteroids = 1.0f;          // brightness, 0: off
+    float distantAsteroidsSize = 90000.0f;  // of the belts [m]
     float spaceDustStrength = 1.0f;
     float spaceDustSize = 6000.0f;  // [m]
     // Of the current frame
@@ -530,6 +566,7 @@ class RenderEngine
     bgfx::InstanceDataBuffer idbTex;
     size_t maxTexPerDrawCall = 1024;
     size_t currentTexRectCount = 0;
+    uint32_t texRectCapacity = 0;
     vector<TexRectDataWrapper> texRectData;
     vector<ZSortEntry> texRectSorted;
 

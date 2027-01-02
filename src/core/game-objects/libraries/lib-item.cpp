@@ -19,6 +19,8 @@ Item Item::fromYaml(const YAML::Node& node, mod::ResourceMap& resourceMap)
                            .value_or(ItemStorageType::ContainerS);
     TRY_YAML_DICT(item.volume, node["volume"], item.volume);
     TRY_YAML_DICT(item.density, node["density"], item.density);
+    TRY_YAML_DICT(
+        item.harvestAmount, node["harvest-amount"], item.harvestAmount);
     if (node["price-range"] && node["price-range"].IsMap())
     {
         TRY_YAML_DICT(
@@ -41,6 +43,7 @@ Item Item::fromYaml(const YAML::Node& node, mod::ResourceMap& resourceMap)
     }
     texName = "";
     TRY_YAML_DICT(texName, node["icon-textures"], "");
+    item.icon = texName;
     mTexHandle = resourceMap.getTextureHandle(texName);
     if (!mTexHandle.isValid())
     {

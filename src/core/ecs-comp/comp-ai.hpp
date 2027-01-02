@@ -14,6 +14,7 @@ struct Ai
     GenericHandle32 stackHandle = GenericHandle32::Invalid();
     uint32_t nextRunFrame = 0;  // 0: not scheduled yet
     bool active = true;
+    uint32_t nextReaction = 0;  // frame, see ai::react(). Not saved
 };
 
 #define SER_AI                                                                   \

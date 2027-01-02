@@ -41,7 +41,8 @@ resolveModuleHandle(const string& key,
 
 ShipRecipe ShipRecipe::fromYaml(const YAML::Node& node,
                                 con::ItemLib<gobj::Hull>& hullLib,
-                                con::ItemLib<gobj::Module>& moduleLib)
+                                con::ItemLib<gobj::Module>& moduleLib,
+                                const con::ItemLib<gobj::Race>& raceLib)
 {
     ShipRecipe recipe;
     TRY_YAML_DICT(recipe.name, node["name"], "");
@@ -49,6 +50,12 @@ ShipRecipe ShipRecipe::fromYaml(const YAML::Node& node,
     string hullKey;
     TRY_YAML_DICT(hullKey, node["hull"], "");
     recipe.hullHandle = resolveHullHandle(hullKey, hullLib);
+    recipe.race = readRace(node, raceLib);
+    if (const auto* hull = hullLib.getItem(recipe.hullHandle);
+        hull && !recipe.race.isValid())
+    {
+        recipe.race = hull->race;
+    }
     if (node["slots"])
     {
         uint i = 0;

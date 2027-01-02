@@ -20,6 +20,9 @@ static uint32_t getColor(Kind kind)
         0xc0e0c040,  // Follow, cyan
         0xc0f08050,  // Escort, blue
         0xe03838f0,  // Attack, red
+        0xc040e0e0,  // Salvage, yellow
+        0xc080f080,  // Repair, light green
+        0xc0f0b0a0,  // Resupply, light blue
     };
     return colors[(size_t)kind];
 }

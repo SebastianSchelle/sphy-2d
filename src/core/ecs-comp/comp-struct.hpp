@@ -3,6 +3,7 @@
 
 #include "comp-ident.hpp"
 #include "std-inc.hpp"
+#include <damage-factors.hpp>
 #include <lib-modules.hpp>
 #include <magic_enum/magic_enum.hpp>
 
@@ -74,17 +75,25 @@ struct Hull
     GenericHandle hullHandle;
     float hp;
     float shield = 0.0f;  // maximum of both: see gobj::Hull
+    long lastHit = 0;     // server time [us], only known by the server
 };
 
 /**
- * The shield absorbs the damage first.
+ * The shield absorbs the damage first. Only the part which was not needed to
+ * break it hits the hull.
  * @return false if the hull is destroyed
  */
-inline bool applyDamage(Hull& hull, float damage)
+inline bool
+applyDamage(Hull& hull, float damage, const DamageFactor& factor = {})
 {
-    const float absorbed = std::min(hull.shield, damage);
-    hull.shield -= absorbed;
-    hull.hp = std::max(0.0f, hull.hp - (damage - absorbed));
+    if (hull.shield > 0.0f)
+    {
+        const float absorbed = std::min(hull.shield, damage * factor.shield);
+        hull.shield -= absorbed;
+        damage =
+            factor.shield > 0.0f ? damage - absorbed / factor.shield : 0.0f;
+    }
+    hull.hp = std::max(0.0f, hull.hp - std::max(0.0f, damage) * factor.hull);
     return hull.hp > 0.0f;
 }
 
@@ -202,6 +211,12 @@ struct Item
     S4b(o.quantity);
 EXT_SER(Item, SER_ITEM)
 EXT_DES(Item, SER_ITEM)
+
+#ifdef SERVER
+/** Random item, more often with a larger weight. Invalid if there is none */
+gobj::ItemHandle pickCompositionItem(
+    const std::vector<std::pair<gobj::ItemHandle, float>>& composition);
+#endif
 
 }  // namespace ecs
 

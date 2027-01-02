@@ -1,4 +1,5 @@
 #include "aabb-tree.hpp"
+#include "comp-collect-filter.hpp"
 #include "comp-phy.hpp"
 #include "comp-storage.hpp"
 #include "entt/entity/fwd.hpp"
@@ -12,31 +13,19 @@
 #include <cmath>
 #include <comp-struct.hpp>
 #include <event-dispatcher.hpp>
+#include <item-burst.hpp>
+#include <lib-asteroid.hpp>
 #include <lib-collider.hpp>
 #include <mod-manager.hpp>
 #include <subordinates.hpp>
 #include <sys-specsys.hpp>
 #include <target-tracker.hpp>
 #include <world.hpp>
+#include <wreck-cargo.hpp>
 #include <wreck.hpp>
 
 namespace ecs
 {
-
-/** Part of the damage which has an effect on ships */
-static inline float getShipDamageFactor(def::DamageType type)
-{
-    switch (type)
-    {
-        case def::DamageType::Mining:
-            return 0.1f;  // made for stone
-        case def::DamageType::Repair:
-        case def::DamageType::Collector:
-            return 0.0f;
-        default:
-            return 1.0f;
-    }
-}
 
 /** Removes the components of one entity, which can be in any sector */
 template <typename F>
@@ -67,7 +56,159 @@ stripEntity(PtrHandle* ptrHandle, const EntityId& entityId, F&& strip)
     strip(sector, *reg, entity);
 }
 
-static inline void makeWreck(PtrHandle* ptrHandle, const EntityId& entityId)
+/** A stack flies away from a random position in a destroyed ship */
+static inline void spill(PtrHandle* ptrHandle,
+                         world::Sector* sector,
+                         const entt::registry& reg,
+                         entt::entity ship,
+                         const gobj::Hull& hullData,
+                         const gobj::ItemHandle& item,
+                         uint32_t quantity)
+{
+    constexpr float kMaxShipSpeed = 20.0f;  // else it flies too far [m/s]
+    constexpr float kHullPart = 0.4f;       // not directly at the edge
+    const auto* transform = reg.try_get<Transform>(ship);
+    const auto* entityId = reg.try_get<EntityId>(ship);
+    if (!transform || !entityId || !item.isValid() || quantity == 0)
+    {
+        return;
+    }
+    const auto* body = reg.try_get<PhysicsBody>(ship);
+    vec2 vel = body ? body->vel : vec2(0.0f);
+    if (const float speed = glm::length(vel); speed > kMaxShipSpeed)
+    {
+        vel *= kMaxShipSpeed / speed;
+    }
+    const vec2 offset = hullData.size
+                        * vec2(itemburst::randomFloat(-kHullPart, kHullPart),
+                               itemburst::randomFloat(-kHullPart, kHullPart));
+    const vec2 pos = transform->pos + smath::rotateVec2(offset, transform->rot);
+    itemburst::spawn(ptrHandle,
+                     sector,
+                     itemburst::calcEscape(transform->pos, pos, vel),
+                     item,
+                     quantity,
+                     *entityId);
+}
+
+/** Several small stacks which fly away from a destroyed ship */
+static inline void spawnScrap(PtrHandle* ptrHandle,
+                              world::Sector* sector,
+                              const entt::registry& reg,
+                              entt::entity ship,
+                              const gobj::Hull& hullData)
+{
+    constexpr float kMinQuantity = 5.0f;  // of a stack
+    constexpr float kMaxQuantity = 15.0f;
+    if (ptrHandle->wreckScrap <= 0.0f)
+    {
+        return;
+    }
+    const auto scrap = ptrHandle->modManager->getItemLib().getHandle(
+        ptrHandle->wreckScrapItem);
+    const uint32_t num = wreck::calcScrapStacks(hullData.size);
+    for (uint32_t i = 0; i < num; ++i)
+    {
+        const float quantity =
+            ptrHandle->wreckScrap
+            * itemburst::randomFloat(kMinQuantity, kMaxQuantity);
+        spill(ptrHandle,
+              sector,
+              reg,
+              ship,
+              hullData,
+              scrap,
+              std::max(1u, (uint32_t)std::lround(quantity)));
+    }
+}
+
+/**
+ * A part of the cargo is lost and leaves scrap, a part flies away.
+ * @param isNew  false: nothing of it happens, all of it stays in the wreck
+ * @return the cargo which stays in the wreck, in random order
+ */
+static inline vector<StorageSlot> breakCargo(PtrHandle* ptrHandle,
+                                             world::Sector* sector,
+                                             const entt::registry& reg,
+                                             entt::entity ship,
+                                             const gobj::Hull& hullData,
+                                             bool isNew)
+{
+    // Of the whole ship, large amounts have larger stacks
+    constexpr uint32_t kMaxSpilled = 12;
+    constexpr uint32_t kMaxKept = 40;
+    constexpr uint32_t kMaxScrap = 6;  // of each material
+    const auto random = []() { return itemburst::randomFloat(0.0f, 0.9999f); };
+    vector<StorageSlot> kept;
+    const auto* storage = reg.try_get<Storage>(ship);
+    if (!storage || storage->slots.empty())
+    {
+        return kept;
+    }
+    auto& items = ptrHandle->modManager->getItemLib();
+    const uint32_t numSlots = (uint32_t)storage->slots.size();
+    vector<StorageSlot> spilled;
+    float lostVolume = 0.0f;
+    for (const auto& slot : storage->slots)
+    {
+        const auto split = isNew ? wreckcargo::split(slot.quantity,
+                                                     ptrHandle->cargoLost,
+                                                     ptrHandle->cargoSpilled,
+                                                     random)
+                                 : wreckcargo::Split{.kept = slot.quantity};
+        const auto* item = items.getItem(gobj::ItemHandle(slot.itemHandle));
+        // Fuel burns and leaves no scrap
+        if (item && item->name != ptrHandle->fuelItem)
+        {
+            lostVolume += float(split.lost) * item->volume;
+        }
+        wreckcargo::addStacks(
+            spilled, slot.itemHandle, split.spilled, kMaxSpilled / numSlots);
+        wreckcargo::addStacks(
+            kept, slot.itemHandle, split.kept, kMaxKept / numSlots);
+    }
+
+    float totalWeight = 0.0f;
+    for (const auto& [name, weight] : ptrHandle->cargoScrapItems)
+    {
+        totalWeight += std::max(0.0f, weight);
+    }
+    for (const auto& [name, weight] : ptrHandle->cargoScrapItems)
+    {
+        const auto handle = items.getHandle(name);
+        const auto* item = items.getItem(handle);
+        if (!item || item->volume <= 0.0f || weight <= 0.0f)
+        {
+            continue;
+        }
+        wreckcargo::addStacks(
+            spilled,
+            handle.toGenericHandle(),
+            wreckcargo::roundRandom(lostVolume * ptrHandle->cargoScrap * weight
+                                        / (totalWeight * item->volume),
+                                    random()),
+            kMaxScrap);
+    }
+    for (const auto& stack : spilled)
+    {
+        spill(ptrHandle,
+              sector,
+              reg,
+              ship,
+              hullData,
+              gobj::ItemHandle(stack.itemHandle),
+              stack.quantity);
+    }
+    for (size_t i = kept.size(); i > 1; --i)
+    {
+        std::swap(kept[i - 1], kept[size_t(random() * float(i))]);
+    }
+    return kept;
+}
+
+/** @param isNew  false: it lies there for a long time already */
+static inline void
+makeWreck(PtrHandle* ptrHandle, const EntityId& entityId, bool isNew = true)
 {
     ai::subordinates::onDestroyed(ptrHandle, entityId);
     std::vector<ModuleRef> modules;
@@ -77,6 +218,8 @@ static inline void makeWreck(PtrHandle* ptrHandle, const EntityId& entityId)
         [&](world::Sector* sector, auto& reg, entt::entity entity)
         {
             float health = 0.0f;
+            float stacks = 0.0f;
+            vector<StorageSlot> cargo;
             if (const auto* hull = reg.template try_get<Hull>(entity))
             {
                 modules = hull->modules;
@@ -86,12 +229,32 @@ static inline void makeWreck(PtrHandle* ptrHandle, const EntityId& entityId)
                 health = hullData
                              ? hullData->hullpoints * ptrHandle->wreckHealth
                              : 0.0f;
+                if (hullData)
+                {
+                    stacks = float(wreck::calcScrapStacks(hullData->size))
+                             * ptrHandle->salvageScrap;
+                    cargo = breakCargo(
+                        ptrHandle, sector, reg, entity, *hullData, isNew);
+                }
+                if (hullData && isNew)
+                {
+                    spawnScrap(ptrHandle, sector, reg, entity, *hullData);
+                }
             }
             // At least one hit, else it could not be destroyed
+            health = std::max(health, 1.0f);
             reg.template emplace_or_replace<Wreck>(
-                entity, Wreck{.hp = std::max(health, 1.0f)});
-            LG_D("Ship {} destroyed", entityId);
+                entity,
+                Wreck{.hp = health,
+                      .maxHp = health,
+                      .stacks = stacks,
+                      .cargo = std::move(cargo)});
             wreck::stripShip(reg, entity);
+            if (!isNew)
+            {
+                return;
+            }
+            LG_D("Ship {} destroyed", entityId);
             const float duration = ptrHandle->wreckLifetime;
             reg.template emplace_or_replace<Lifetime>(
                 entity, Lifetime{.lifetime = duration, .duration = duration});
@@ -110,64 +273,176 @@ static inline void makeWreck(PtrHandle* ptrHandle, const EntityId& entityId)
     }
 }
 
-/** Nothing remains of a destroyed wreck, it explodes and is removed */
+void makeOldWreck(PtrHandle* ptrHandle, const EntityId& entityId)
+{
+    makeWreck(ptrHandle, entityId, false);
+}
+
+/** What hits a ship or wreck */
+struct ShipHit
+{
+    float damage;
+    def::DamageType type;
+    vec2 pos;
+    GenericHandle faction;  // of the attacker
+};
+
+/** Nothing remains of a destroyed wreck, it falls apart and is removed */
 static inline void damageWreck(PtrHandle* ptrHandle,
                                world::Sector* sector,
                                entt::entity entity,
                                const EntityId& entityId,
-                               float damage)
+                               const ShipHit& hit)
 {
     auto* reg = sector->getRegistry()->getRegistry();
     auto* wreck = reg->try_get<Wreck>(entity);
-    if (!wreck || !applyDamage(*wreck, damage))
+    if (!wreck || wreck->hp <= 0.0f)
     {
         return;
     }
-    LG_D("Wreck {} destroyed", entityId);
-    // It is still visible during the explosions. The clients are a bit behind.
-    constexpr float kClientDelay = 0.2f;  // [s]
-    const float duration = wreck::calcBreakUpTime(ai::TargetTracker::readSize(
-                               sector, entity, ptrHandle))
-                           + kClientDelay;
-    reg->emplace_or_replace<Lifetime>(
-        entity, Lifetime{.lifetime = duration, .duration = duration});
+    if (hit.type == def::DamageType::Salvage)
+    {
+        constexpr float kMinLifetime = 20.0f;  // does not disappear now [s]
+        const uint32_t stacks =
+            salvage(*wreck, hit.damage * ptrHandle->salvageRate);
+        auto& items = ptrHandle->modManager->getItemLib();
+        gobj::AsteroidComposition composition;
+        for (const auto& [name, weight] : ptrHandle->salvageItems)
+        {
+            composition.emplace_back(items.getHandle(name), weight);
+        }
+        const auto* transform = reg->try_get<Transform>(entity);
+        opool::ItemClaim claim;
+        claim.reserve(
+            hit.faction, ptrHandle->simTime, ptrHandle->itemReservation);
+        const auto setFree =
+            [&](const gobj::ItemHandle& item, uint32_t quantity)
+        {
+            if (transform && item.isValid())
+            {
+                itemburst::spawn(ptrHandle,
+                                 sector,
+                                 itemburst::calcEscape(transform->pos, hit.pos),
+                                 item,
+                                 quantity,
+                                 entityId,
+                                 claim);
+            }
+        };
+        for (uint32_t i = 0; i < stacks; ++i)
+        {
+            setFree(pickCompositionItem(composition), wreck::kScrapStackSize);
+        }
+        for (const auto& stack : takeCargo(*wreck))
+        {
+            setFree(gobj::ItemHandle(stack.itemHandle), stack.quantity);
+        }
+        if (auto* lifetime = reg->try_get<Lifetime>(entity))
+        {
+            lifetime->lifetime = std::max(lifetime->lifetime, kMinLifetime);
+        }
+    }
+    else
+    {
+        applyDamage(*wreck,
+                    hit.damage * ptrHandle->damageFactors.at(hit.type).hull);
+        takeCargo(*wreck);  // destroyed
+    }
+
+    constexpr float kMinStep = 0.01f;  // which is sent to the clients
+    const float health = wreck->getHealth();
+    if (health > 0.0f && wreck->sentHealth - health < kMinStep)
+    {
+        return;
+    }
+    wreck->sentHealth = health;
+    ptrHandle->events->push(
+        {.event = {
+             .time = ptrHandle->simTime,
+             .sectorId = sector->getId(),
+             .data = event::WreckState{.entity = entityId, .health = health}}});
+    if (health <= 0.0f)
+    {
+        LG_D("Wreck {} destroyed", entityId);
+        // The clients are a bit behind, they still need its position
+        constexpr float kClientDelay = 0.25f;  // [s]
+        reg->emplace_or_replace<Lifetime>(
+            entity,
+            Lifetime{.lifetime = kClientDelay, .duration = kClientDelay});
+    }
+}
+
+static inline void pushHullState(PtrHandle* ptrHandle,
+                                 world::Sector* sector,
+                                 const EntityId& entityId,
+                                 const Hull& hull)
+{
     ptrHandle->events->push(
         {.event = {.time = ptrHandle->simTime,
                    .sectorId = sector->getId(),
-                   .data = event::ShipWrecked{.entity = entityId,
-                                              .duration = duration}}});
+                   .data = event::HullState{.entity = entityId,
+                                            .hp = hull.hp,
+                                            .shield = hull.shield}}});
+}
+
+/** Only the hull, and only of friendly ships */
+static inline void repairShip(PtrHandle* ptrHandle,
+                              world::Sector* sector,
+                              const entt::entity ship,
+                              const ShipHit& hit)
+{
+    auto* reg = sector->getRegistry()->getRegistry();
+    auto* hull = reg->try_get<Hull>(ship);
+    const auto* entityId = reg->try_get<EntityId>(ship);
+    const auto* data = hull ? ptrHandle->modManager->getHullLib().getItem(
+                                  gobj::HullHandle(hull->hullHandle))
+                            : nullptr;
+    if (!data || !entityId || hull->hp <= 0.0f || hull->hp >= data->hullpoints
+        || !isFriendly(hit.faction, getFaction(*reg, ship)))
+    {
+        return;
+    }
+    hull->hp = std::min(data->hullpoints,
+                        hull->hp + hit.damage * ptrHandle->repairRate);
+    pushHullState(ptrHandle, sector, *entityId, *hull);
 }
 
 static inline void damageShip(PtrHandle* ptrHandle,
                               world::Sector* sector,
                               const entt::entity ship,
-                              float damage)
+                              const ShipHit& hit)
 {
     auto reg = sector->getRegistry()->getRegistry();
     auto* hull = reg->try_get<Hull>(ship);
     const auto* entityId = reg->try_get<EntityId>(ship);
+    if (hit.type == def::DamageType::Repair)
+    {
+        repairShip(ptrHandle, sector, ship, hit);
+        return;
+    }
     // Several projectiles can hit in the same tick
-    if (!hull || !entityId || damage <= 0.0f)
+    if (!hull || !entityId || hit.damage <= 0.0f)
     {
         return;
     }
     if (hull->hp <= 0.0f)
     {
-        damageWreck(ptrHandle, sector, ship, *entityId, damage);
+        damageWreck(ptrHandle, sector, ship, *entityId, hit);
         return;
     }
-    if (!applyDamage(*hull, damage))
+    const auto& factor = ptrHandle->damageFactors.at(hit.type);
+    if (factor.shield <= 0.0f && factor.hull <= 0.0f)
+    {
+        return;
+    }
+    hull->lastHit = ptrHandle->simTime;
+    if (!applyDamage(*hull, hit.damage, factor))
     {
         // Later, modules can still be in another sector
         sector->addSingleThreadedTask([id = *entityId](PtrHandle* ptrHandle)
                                       { makeWreck(ptrHandle, id); });
     }
-    ptrHandle->events->push(
-        {.event = {.time = ptrHandle->simTime,
-                   .sectorId = sector->getId(),
-                   .data = event::HullState{.entity = *entityId,
-                                            .hp = hull->hp,
-                                            .shield = hull->shield}}});
+    pushHullState(ptrHandle, sector, *entityId, *hull);
 }
 
 static inline void projColliderAction(PtrHandle* ptrHandle,
@@ -200,7 +475,10 @@ static inline void projColliderAction(PtrHandle* ptrHandle,
             damageShip(ptrHandle,
                        sector,
                        other,
-                       projData.dmg * getShipDamageFactor(projData.damageType));
+                       {.damage = projData.dmg,
+                        .type = projData.damageType,
+                        .pos = collPos,
+                        .faction = faction});
             break;
         default:
             break;
@@ -225,7 +503,7 @@ static inline void beamColliderAction(PtrHandle* ptrHandle,
         case CollisionLayer::Asteroid:
         {
             auto* asteroid = reg->try_get<Asteroid>(other);
-            if (!asteroid)
+            if (!asteroid || beamData.damageType == def::DamageType::Repair)
             {
                 return;
             }
@@ -245,11 +523,14 @@ static inline void beamColliderAction(PtrHandle* ptrHandle,
         case CollisionLayer::Ship:
             if ((ptrHandle->frameCnt + beamIdx) % kShipDamageFrames == 0)
             {
-                damageShip(ptrHandle,
-                           sector,
-                           other,
-                           beamData.dps * dt * float(kShipDamageFrames)
-                               * getShipDamageFactor(beamData.damageType));
+                damageShip(
+                    ptrHandle,
+                    sector,
+                    other,
+                    {.damage = beamData.dps * dt * float(kShipDamageFrames),
+                     .type = beamData.damageType,
+                     .pos = collPos,
+                     .faction = faction});
             }
             break;
         default:
@@ -522,25 +803,26 @@ void sysBeamPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                         }
                         auto tr = reg->get<ecs::Transform>(other);
                         auto trc = reg->get<ecs::TransformCache>(other);
-                        thread_local std::vector<vec2> w1;
-                        sat2d::translateVertices(
-                            collItem->vertices, w1, tr.pos, trc.c, trc.s);
+                        // In the space of the collider
+                        const vec2 origin = smath::rotateVec2(
+                            beam.origin.pos - tr.pos, -trc.s, trc.c);
                         const vec2 dir =
                             smath::rotateVec2(vec2(0.0f, 1.0f), s, c);
                         vec2 hitPoint;
                         float hitT;
-                        // todo: maybe cheaper in local space of collider?
-                        if (sat2d::rayVsConvex(beam.origin.pos,
-                                               dir,
-                                               beamData->range,
-                                               w1,
-                                               hitT,
-                                               hitPoint))
+                        if (sat2d::rayVsParts(
+                                origin,
+                                smath::rotateVec2(dir, -trc.s, trc.c),
+                                beamData->range,
+                                collItem->vertices,
+                                collItem->parts,
+                                hitT,
+                                hitPoint))
                         {
                             if (hitT < hit.hitT)
                             {
                                 hit.hitT = hitT;
-                                hit.hitPoint = hitPoint;
+                                hit.hitPoint = beam.origin.pos + dir * hitT;
                                 hit.data = data;
                                 hit.collLayer = coll.colliderType;
                             }
@@ -609,7 +891,11 @@ void sysItemPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                 auto& trans = item.transform;
                 const vec2 posOld = trans.pos;
                 trans.pos += item.vel * dt;
-                item.vel -= glm::normalize(item.vel) * 5.0f * dt;
+                const float spd = glm::length(item.vel);
+                const float drag = spd > item.driftSpd
+                                       ? opool::Item::kDrag
+                                       : opool::Item::kDriftDrag;
+                item.vel *= std::max(0.0f, spd - drag * dt) / spd;
 
                 // Stop pseudo physics if sector border
                 const float ws2 = ws.sectorSize / 2.0f;
@@ -660,7 +946,21 @@ void sysItemPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                                     auto* itemData =
                                         ptrHandle->modManager->getItemLib()
                                             .getItem(item.item);
-                                    if (storage && itemData)
+                                    const auto* filter =
+                                        reg->try_get<ecs::CollectFilter>(other);
+                                    const auto& id =
+                                        reg->get<ecs::EntityId>(other);
+                                    const bool isDelivery =
+                                        item.claim.isDeliveredTo(
+                                            id, ptrHandle->simTime);
+                                    if (storage && itemData
+                                        && (!filter || isDelivery
+                                            || filter->accepts(
+                                                item.item.toGenericHandle()))
+                                        && item.claim.canCollect(
+                                            id,
+                                            getFaction(*reg, other),
+                                            ptrHandle->simTime))
                                     {
                                         uint32_t amountAdded =
                                             storage->tryAddItem(item.item,
@@ -671,6 +971,11 @@ void sysItemPhysicsImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
                                         {
                                             ret =
                                                 con::FreeVecForeachRet::DESTROY;
+                                        }
+                                        else if (isDelivery)
+                                        {
+                                            // No space for the rest
+                                            item.claim.endDelivery();
                                         }
                                     }
                                 }

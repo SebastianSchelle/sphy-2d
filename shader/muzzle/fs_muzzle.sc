@@ -138,6 +138,54 @@ vec4 metal(vec2 uv, vec2 dir, float age, float seed, vec3 color, float power)
     return vec4(result * alpha, alpha);
 }
 
+/** Part of a wreck which tumbles through space, freshly torn out */
+vec4 scrap(vec2 uv, vec2 dir, float age, float seed, vec3 color, float power)
+{
+    // It is flat and turns around its long axis, so it gets narrow and wide
+    float phase = 6.2831853 * hash(vec2(seed * 83.0, 5.0));
+    float turn = phase + (9.0 + 16.0 * hash(vec2(seed * 47.0, 9.0))) * age;
+    float facing = cos(turn);
+    float flat_ = max(abs(facing), 0.12);
+    vec2 q = vec2(uv.x, uv.y / flat_);
+
+    // Torn plate, angled profile or strut with cross beams
+    float shape = hash(vec2(seed * 29.0, 13.0));
+    float torn = 0.22 * (hash(vec2(floor(q.y * 3.0 + 4.0), seed * 61.0)) - 0.5);
+    float d;
+    if (shape < 0.5)
+    {
+        float slope = mix(-0.4, 0.4, hash(vec2(seed * 17.0, 21.0)));
+        d = max(abs(q.x + torn) - 0.78, abs(q.y + slope * q.x) - 0.6);
+        vec2 hole = vec2(mix(-0.4, 0.4, hash(vec2(seed, 3.0))), 0.1);
+        d = max(d, 0.2 - length(q - hole));
+    }
+    else if (shape < 0.75)
+    {
+        float leg = max(abs(q.x + torn) - 0.85, abs(q.y + 0.45) - 0.22);
+        d = min(leg, max(abs(q.x + 0.6) - 0.22, abs(q.y) - 0.7));
+    }
+    else
+    {
+        float rail = max(abs(q.x + torn) - 0.9, abs(abs(q.y) - 0.45) - 0.13);
+        float beams = max(abs(fract(q.x * 1.6) - 0.5) - 0.14,
+                          max(abs(q.y) - 0.5, abs(q.x) - 0.85));
+        d = min(rail, beams);
+    }
+    float aa = max(fwidth(d), 0.001);
+    float mask = clamp(0.5 - d / aa, 0.0, 1.0);
+
+    // Both sides have a different brightness, it flashes when it faces the sun
+    float light = 0.5 + 0.3 * facing + 0.2 * dot(dir, LIGHT_DIR);
+    float glint = pow(abs(sin(turn + 0.6)), 24.0);
+    vec3 result = color * max(light, 0.18) * (0.85 + 0.25 * noise(q * 5.0))
+                  + vec3(0.9, 0.95, 1.0) * 0.7 * glint;
+    // The torn edges glow and cool down, from white to red
+    float heat = exp(-age * 5.0) * smoothstep(-0.32, 0.0, d);
+    result += mix(vec3(1.0, 0.16, 0.02), vec3(1.0, 0.75, 0.4), heat) * 1.6 * heat;
+    float alpha = mask * power * (1.0 - smoothstep(0.7, 1.0, age));
+    return vec4(result * alpha, alpha);
+}
+
 void main()
 {
     vec2 uv = v_texcoord0.xy;   // -1..1
@@ -162,8 +210,12 @@ void main()
     {
         gl_FragColor = stone(uv, v_dir, age, seed, color, power);
     }
-    else
+    else if (kind < 4.5)
     {
         gl_FragColor = metal(uv, v_dir, age, seed, color, power);
+    }
+    else
+    {
+        gl_FragColor = scrap(uv, v_dir, age, seed, color, power);
     }
 }

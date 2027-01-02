@@ -29,6 +29,9 @@ set(CLIENT_SOURCES
     model.cpp
     debug-overlay.cpp
     task-paths.cpp
+    ship-panel.cpp
+    item-icons.cpp
+    object-info.cpp
     main.cpp
     save-manager.cpp
     win/main-window.cpp

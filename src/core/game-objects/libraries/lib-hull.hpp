@@ -4,10 +4,11 @@
 #include <item-lib.hpp>
 #include <lib-collider.hpp>
 #include <lib-modules.hpp>
+#include <lib-race.hpp>
 #include <lib-textures.hpp>
 #include <magic_enum/magic_enum.hpp>
-#include <std-inc.hpp>
 #include <ship-def.hpp>
+#include <std-inc.hpp>
 
 namespace gobj
 {
@@ -16,6 +17,7 @@ struct Hull
 {
     string name;
     string description;
+    RaceHandle race = RaceHandle::Invalid();
     float hullpoints;
     float shieldpoints = 0.0f;  // 0: no shield
     /** Collider AABB width (x) and length (y); not authored in YAML. */
@@ -31,15 +33,28 @@ struct Hull
     ColliderHandle collider = ColliderHandle::Invalid();
     float volume[static_cast<size_t>(gobj::ItemStorageType::NumStorageTypes)] = {
         0.0f};
+    /** Space for internal modules [m^3], they are not implemented yet.
+     * `internal-volume` in YAML. */
+    float internalVolume = 0.0f;
     /** Built-in attitude torque limit (N·m); `internal-gyro-torque` in YAML. */
     float internalGyroTorque = 10000.0f;
     /** Exits of the fire for reverse thrust, relative to the hull center [m].
      * `reverse-exhausts` in YAML. */
     vector<vec2> reverseExhausts;
+    /** Free area for the logo of the faction, its top points to the front */
+    struct LogoSpot
+    {
+        vec2 pos{0.0f, 0.0f};  // center, relative to the hull center [m]
+        float size = 1.0f;     // [m]
+        float rot = 0.0f;      // [rad], `rot` in YAML is in degrees
+    };
+    /** `faction-logos` in YAML. */
+    vector<LogoSpot> logoSpots;
 
     static Hull fromYaml(const YAML::Node& node,
                          const con::ItemLib<gobj::Textures>& texturesLib,
-                         con::ItemLib<gobj::Collider>& colliderLib);
+                         con::ItemLib<gobj::Collider>& colliderLib,
+                         const con::ItemLib<gobj::Race>& raceLib);
 };
 
 using HullHandle = typename con::ItemLib<Hull>::Handle;

@@ -1,9 +1,12 @@
 #include "engine.hpp"
 #include <objb-general.hpp>
 #include <objb-recipes.hpp>
+#include <objb-ship.hpp>
 #include <pool-objects.hpp>
 #include <sector.hpp>
 #include <subordinates.hpp>
+#include <sys-specsys.hpp>
+#include <turret-tool.hpp>
 
 namespace sphys
 {
@@ -29,12 +32,130 @@ void Engine::populateFactions()
             worldSetup.player.faction = "SpaceChads";
         }
     }
+    vector<gobj::RaceHandle> races;
+    pickRaces(races);
+    for (size_t i = 0; i < worldSetup.factions.size(); ++i)
+    {
+        const auto& faction = worldSetup.factions[i];
+        const auto* race = modManager.getRaceLib().getItem(races[i]);
+        const string raceName = race ? race->name : faction.id;
+        factions.addItem(
+            faction.id,
+            dipl::Faction(
+                {.name = faction.name.empty() ? raceName : faction.name,
+                 .description = faction.description,
+                 .race = races[i]}));
+        LG_I("Faction {}: {}", faction.id, race ? race->name : "no race");
+    }
+}
+
+void Engine::pickRaces(vector<gobj::RaceHandle>& races)
+{
+    auto& lib = modManager.getRaceLib();
     for (const auto& faction : worldSetup.factions)
     {
-        factions.addItem(faction.id,
-                         dipl::Faction({.name = faction.name,
-                                        .description = faction.description}));
+        auto race = gobj::RaceHandle::Invalid();
+        if (!faction.race.empty() && faction.race != FactionSetup::kRandomRace)
+        {
+            race = lib.getHandle(faction.race);
+            if (!race.isValid())
+            {
+                LG_E("World setup: race {} not found", faction.race);
+            }
+        }
+        races.push_back(race);
     }
+    vector<gobj::RaceHandle> withShips;
+    for (const auto* recipe : modManager.getShipRecipeLib().getItems())
+    {
+        if (recipe->race.isValid()
+            && !std::ranges::contains(withShips, recipe->race))
+        {
+            withShips.push_back(recipe->race);
+        }
+    }
+    for (size_t i = 0; i < races.size(); ++i)
+    {
+        if (worldSetup.factions[i].race != FactionSetup::kRandomRace
+            || withShips.empty())
+        {
+            continue;
+        }
+        auto unused = withShips;
+        std::erase_if(unused,
+                      [&](const gobj::RaceHandle& race)
+                      { return std::ranges::contains(races, race); });
+        const auto& from = unused.empty() ? withShips : unused;
+        races[i] = from[randWorldGen.int_range(0, (int)from.size() - 1)];
+    }
+}
+
+bool Engine::hasRole(const gobj::ShipRecipe& recipe, RandomShipSetup::Role role)
+{
+    using Role = RandomShipSetup::Role;
+    int weapons = 0;
+    int repair = 0;
+    int others = 0;
+    for (const auto& slot : recipe.modSlot)
+    {
+        const auto* module = modManager.getModuleLib().getItem(slot.modHandle);
+        if (!module || module->type == gobj::ModuleType::MainThruster
+            || module->type == gobj::ModuleType::ManeuverThruster)
+        {
+            continue;
+        }
+        const auto* turret = std::get_if<gobj::mdata::Turret>(&module->data);
+        const bool isWeapon = turret
+                              && !mod::isMiningTurret(modManager, *turret)
+                              && !mod::isSalvageTurret(modManager, *turret)
+                              && !mod::isRepairTurret(modManager, *turret);
+        ++(isWeapon ? weapons : others);
+        repair += turret && mod::isRepairTurret(modManager, *turret);
+    }
+    return role == Role::Any || (role == Role::Combat && weapons > others)
+           || (role == Role::Repair && repair > 0);
+}
+
+gobj::ShipRecipeHandle Engine::pickRecipe(const ShipSetup& ship,
+                                          const string& faction)
+{
+    auto& recipes = modManager.getShipRecipeLib();
+    if (!ship.recipe.empty())
+    {
+        return recipes.getHandle(ship.recipe);
+    }
+    const auto* factionData =
+        faction.empty() ? nullptr : factions.getItem(getFactionHandle(faction));
+    const auto race =
+        factionData ? factionData->getInfo().race : gobj::RaceHandle::Invalid();
+    // Not every race has ships of every size, then the closest ones are used
+    vector<gobj::ShipRecipeHandle> best;
+    float bestError = std::numeric_limits<float>::max();
+    for (const auto& handle : recipes.getHandles())
+    {
+        const auto& recipe = *recipes.getItem(handle);
+        const auto* hull = modManager.getHullLib().getItem(recipe.hullHandle);
+        if (!hull || (race.isValid() && recipe.race != race)
+            || !hasRole(recipe, ship.random.role))
+        {
+            continue;
+        }
+        const float length = hull->size.y;
+        const float error = std::max({ship.random.length.x - length,
+                                      length - ship.random.length.y,
+                                      0.0f});
+        if (error < bestError)
+        {
+            best.clear();
+            bestError = error;
+        }
+        if (error == bestError)
+        {
+            best.push_back(handle);
+        }
+    }
+    return best.empty() ? gobj::ShipRecipeHandle::Invalid()
+                        : best[randWorldGen.int_range(0, (int)best.size() - 1)];
 }
 
 dipl::FactionHandle Engine::getFactionHandle(const string& id) const
@@ -91,16 +212,17 @@ ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship, uint32_t idx)
     const vec2 pos = ship.place.getPos(idx, randWorldGen);
     const float rot = ship.place.getRot(randWorldGen);
     return spawnSetupShip(ship,
+                          pickRecipe(ship, faction),
                           {.pos = ship.place.sector, .sectorPos = pos},
                           rot,
                           ship.place.vel,
                           faction);
 }
 
-float Engine::getRecipeSize(const string& recipe)
+float Engine::getRecipeSize(gobj::ShipRecipeHandle recipe)
 {
     auto& recipes = modManager.getShipRecipeLib();
-    const auto* data = recipes.getItem(recipes.getHandle(recipe));
+    const auto* data = recipes.getItem(recipe);
     const auto* hull =
         data ? modManager.getHullLib().getItem(data->hullHandle) : nullptr;
     const auto* collider =
@@ -109,6 +231,7 @@ float Engine::getRecipeSize(const string& recipe)
 }
 
 void Engine::spawnSubordinates(const ShipSetup& ship,
+                               gobj::ShipRecipeHandle recipe,
                                ecs::EntityId superior,
                                const def::SectorCoords& coords,
                                float rot,
@@ -122,15 +245,14 @@ void Engine::spawnSubordinates(const ShipSetup& ship,
                                ship.formationMargin,
                                ship.formationMaxDist);
     float maxSize = 0.0f;
-    for (const auto& sub : ship.subordinates)
+    // Random ships have to be known before, as the biggest one defines the
+    // distance between all of them
+    struct Sub
     {
-        maxSize = std::max(maxSize, getRecipeSize(sub.recipe));
-    }
-    const auto formation = def::Formation::fromSizes(ship.formation,
-                                                     getRecipeSize(ship.recipe),
-                                                     maxSize,
-                                                     ship.formationMargin);
-    uint32_t slot = 0;
+        const ShipSetup& setup;
+        gobj::ShipRecipeHandle recipe;
+    };
+    vector<Sub> subs;
     // The others start behind the escorts
     for (const bool escorts : {true, false})
     {
@@ -140,40 +262,47 @@ void Engine::spawnSubordinates(const ShipSetup& ship,
             {
                 continue;
             }
-            for (uint32_t i = 0; i < sub.place.count; ++i, ++slot)
+            for (uint32_t i = 0; i < sub.place.count; ++i)
             {
-                const auto id = spawnSetupShip(
-                    sub,
-                    world.translateOOBCoords(
-                        {.pos = coords.pos,
-                         .sectorPos = def::calcFormationSlot(
-                             formation, slot, coords.sectorPos, rot)}),
-                    rot,
-                    vel,
-                    faction);
-                if (id != ecs::EntityId::Invalid())
-                {
-                    subordinates::add(ptrHandle,
-                                      superior,
-                                      {.id = id,
-                                       .occupation = sub.occupation,
-                                       .behaviour = sub.behaviour});
-                }
+                subs.push_back({sub, pickRecipe(sub, faction)});
+                maxSize = std::max(maxSize, getRecipeSize(subs.back().recipe));
             }
+        }
+    }
+    const auto formation = def::Formation::fromSizes(
+        ship.formation, getRecipeSize(recipe), maxSize, ship.formationMargin);
+    for (size_t slot = 0; slot < subs.size(); ++slot)
+    {
+        const auto& [sub, subRecipe] = subs[slot];
+        const auto id = spawnSetupShip(
+            sub,
+            subRecipe,
+            world.translateOOBCoords(
+                {.pos = coords.pos,
+                 .sectorPos = def::calcFormationSlot(
+                     formation, (uint32_t)slot, coords.sectorPos, rot)}),
+            rot,
+            vel,
+            faction);
+        if (id != ecs::EntityId::Invalid())
+        {
+            subordinates::add(ptrHandle,
+                              superior,
+                              {.id = id,
+                               .occupation = sub.occupation,
+                               .behaviour = sub.behaviour});
         }
     }
 }
 
 ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship,
+                                     gobj::ShipRecipeHandle recipe,
                                      const def::SectorCoords& coords,
                                      float rot,
                                      const vec2& vel,
                                      const string& faction)
 {
     auto* sector = getSetupSector(coords.pos);
-    auto& recipes = modManager.getShipRecipeLib();
-    const auto recipe = ship.recipe.empty() ? recipes.randomHandle(randWorldGen)
-                                            : recipes.getHandle(ship.recipe);
     if (!sector || !recipe.isValid())
     {
         LG_E("World setup: could not spawn ship {}", ship.recipe);
@@ -198,6 +327,42 @@ ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship,
     {
         hull->hp *= ship.hull;
         hull->shield *= ship.shield;
+    }
+    if (ship.fuel)
+    {
+        objb::ShipHull::setFuel(ptrHandle, reg, slot->entity, *ship.fuel);
+    }
+
+    addRandomCargo(entityId, *sector, (int)ship.randomCargo);
+    if (auto* storage = reg->try_get<ecs::Storage>(slot->entity))
+    {
+        for (const auto& [name, quantity] : ship.cargo)
+        {
+            auto& itemLib = modManager.getItemLib();
+            const auto handle = itemLib.getHandle(name);
+            const auto* item = itemLib.getItem(handle);
+            if (!item)
+            {
+                LG_E("World setup: item {} not found", name);
+                continue;
+            }
+            const uint32_t added = storage->tryAddItem(handle, *item, quantity);
+            if (added < quantity)
+            {
+                LG_W("World setup: only {} of {} {} fit into {}",
+                     added,
+                     quantity,
+                     name,
+                     ship.recipe);
+            }
+        }
+    }
+    if (auto* hull = reg->try_get<ecs::Hull>(slot->entity); hull && ship.wreck)
+    {
+        hull->hp = 0.0f;
+        hull->shield = 0.0f;
+        ecs::makeOldWreck(ptrHandle, entityId);
+        return entityId;
     }
 
     reg->emplace_or_replace<ecs::Combat>(slot->entity,
@@ -241,6 +406,15 @@ ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship,
         case Task::SectorMine:
             setDefaultTask(sector, entityId, ai::taskdata::SectorMine{});
             break;
+        case Task::SectorSalvage:
+            setDefaultTask(sector, entityId, ai::taskdata::SectorSalvage{});
+            break;
+        case Task::SectorRepair:
+            setDefaultTask(sector, entityId, ai::taskdata::SectorRepair{});
+            break;
+        case Task::SectorResupply:
+            setDefaultTask(sector, entityId, ai::taskdata::SectorResupply{});
+            break;
         case Task::SectorCollect:
             setDefaultTask(sector, entityId, ai::taskdata::SectorCollect{});
             break;
@@ -282,33 +456,9 @@ ecs::EntityId Engine::spawnSetupShip(const ShipSetup& ship,
         }
     }
 
-    if (auto* storage = reg->try_get<ecs::Storage>(slot->entity))
-    {
-        for (const auto& [name, quantity] : ship.cargo)
-        {
-            auto& itemLib = modManager.getItemLib();
-            const auto handle = itemLib.getHandle(name);
-            const auto* item = itemLib.getItem(handle);
-            if (!item)
-            {
-                LG_E("World setup: item {} not found", name);
-                continue;
-            }
-            const uint32_t added =
-                storage->tryAddItem(handle, *item, quantity);
-            if (added < quantity)
-            {
-                LG_W("World setup: only {} of {} {} fit into {}",
-                     added,
-                     quantity,
-                     name,
-                     ship.recipe);
-            }
-        }
-    }
     if (!ship.subordinates.empty())
     {
-        spawnSubordinates(ship, entityId, coords, rot, vel, faction);
+        spawnSubordinates(ship, recipe, entityId, coords, rot, vel, faction);
     }
     return entityId;
 }
@@ -317,8 +467,9 @@ void Engine::spawnSetupAsteroid(const AsteroidSetup& asteroid, uint32_t idx)
 {
     auto* sector = getSetupSector(asteroid.place.sector);
     auto& lib = modManager.getAsteroidLib();
-    const auto handle = asteroid.type.empty() ? lib.randomHandle(randWorldGen)
-                                              : lib.getHandle(asteroid.type);
+    const auto handle = asteroid.type.empty()
+                            ? gobj::pickRandomAsteroid(lib, randWorldGen)
+                            : lib.getHandle(asteroid.type);
     if (!sector || !handle.isValid())
     {
         LG_E("World setup: could not spawn asteroid {}", asteroid.type);
@@ -390,6 +541,32 @@ ecs::EntityId Engine::populateFromSetup()
     return playerShip;
 }
 
+void Engine::addRandomCargo(ecs::EntityId ship, world::Sector& sector, int max)
+{
+    const auto slot = registryMapping.getEntity(ship);
+    auto* storage =
+        slot ? sector.getRegistry()->getRegistry()->try_get<ecs::Storage>(
+                   slot->entity)
+             : nullptr;
+    if (!storage || max <= 0)
+    {
+        return;
+    }
+    auto& itemLib = modManager.getItemLib();
+    // Not all of them fit, depending on the storage of the ship
+    for (int i = 0; i < 6; ++i)
+    {
+        const auto handle = itemLib.randomHandle(randWorldGen);
+        const auto* item = itemLib.getItem(handle);
+        if (item && item->type != gobj::ItemType::Gem
+            && item->type != gobj::ItemType::Exotic)
+        {
+            storage->tryAddItem(
+                handle, *item, (uint32_t)randWorldGen.int_range(1, max));
+        }
+    }
+}
+
 ecs::EntityId Engine::populateRandom(bool needPlayerShip,
                                      dipl::FactionHandle playerFaction)
 {
@@ -397,6 +574,7 @@ ecs::EntityId Engine::populateRandom(bool needPlayerShip,
     const float def = worldSetup.hasObjects() ? 0.0f : 10.0f;
     const int ships = CFG_INT(saveConfig, def, "populate", "ships");
     const int asteroids = CFG_INT(saveConfig, def, "populate", "asteroids");
+    const int maxCargo = CFG_INT(saveConfig, 0.0f, "populate", "cargo");
     ecs::EntityId playerShip = ecs::EntityId::Invalid();
 
     auto randPos = [this]()
@@ -427,6 +605,7 @@ ecs::EntityId Engine::populateRandom(bool needPlayerShip,
              .pos = pos,
              .rot = rot,
              .hFaction = hFaction});
+        addRandomCargo(ent, *sector, maxCargo);
         if (isPlayer)
         {
             playerShip = ent;
@@ -438,8 +617,8 @@ ecs::EntityId Engine::populateRandom(bool needPlayerShip,
         const vec2 pos = randPos();
         const float rot = randWorldGen.float_range(-0.5f, 0.5f);
         auto* sector = randSector();
-        objb::AsteroidRecipe rec(
-            modManager.getAsteroidLib().randomHandle(randWorldGen));
+        objb::AsteroidRecipe rec(gobj::pickRandomAsteroid(
+            modManager.getAsteroidLib(), randWorldGen));
         rec.spawn({.ptrHandle = ptrHandle,
                    .sector = sector,
                    .pos = pos,

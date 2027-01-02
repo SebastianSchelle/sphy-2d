@@ -1,8 +1,9 @@
 #ifndef LIB_STATION_PART_HPP
 #define LIB_STATION_PART_HPP
 
-#include <lib-textures.hpp>
 #include <lib-collider.hpp>
+#include <lib-race.hpp>
+#include <lib-textures.hpp>
 #include <std-inc.hpp>
 
 namespace gobj
@@ -83,6 +84,7 @@ struct StationPart
 {
     string name;
     string description;
+    RaceHandle race = RaceHandle::Invalid();
     StationPartType type;
     float hp;
     TexturesHandle textures = TexturesHandle::Invalid();
@@ -92,7 +94,8 @@ struct StationPart
 
     static StationPart fromYaml(const YAML::Node& node,
                                 const con::ItemLib<gobj::Textures>& texturesLib,
-                                const con::ItemLib<gobj::Collider>& colliderLib);
+                                const con::ItemLib<gobj::Collider>& colliderLib,
+                                const con::ItemLib<gobj::Race>& raceLib);
 };
 using StationPartHandle = typename con::ItemLib<StationPart>::Handle;
 

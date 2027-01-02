@@ -25,7 +25,7 @@ TaskFunResult SectorCollect::function(TaskFunArgs* args)
         if (!state.collect)
         {
             state.skip = GenericHandle32::Invalid();
-            moveCtrl->stop();
+            config.area.wait(args);
             return TaskFunResult::Continue;
         }
     }
@@ -55,6 +55,9 @@ std::optional<CollectItem> SectorCollect::findItem(TaskFunArgs* args) const
     const auto* reg = args->sector->getRegistry()->getRegistry();
     const vec2 pos = reg->get<ecs::Transform>(args->entity).pos;
     const auto& storage = reg->get<ecs::Storage>(args->entity);
+    const auto* filter = config.filter
+                             ? &*config.filter
+                             : reg->try_get<ecs::CollectFilter>(args->entity);
     auto& itemLib = args->ptrHandle->modManager->getItemLib();
     const auto faction = ecs::getFaction(*reg, args->entity);
     std::optional<CollectItem> best;
@@ -66,6 +69,8 @@ std::optional<CollectItem> SectorCollect::findItem(TaskFunArgs* args) const
                                * glm::distance(item.transform.pos, pos);
             const GenericHandle32 itemHandle(handle.toGenericHandle());
             if (dist >= bestDist || itemHandle == state.skip
+                || (filter && !filter->accepts(item.item.toGenericHandle()))
+                || !config.area.contains(args, item.transform.pos)
                 || !item.claim.canCollect(
                     args->entityId, faction, args->ptrHandle->simTime))
             {

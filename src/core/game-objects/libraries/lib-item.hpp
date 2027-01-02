@@ -37,6 +37,8 @@ enum class ItemType : uint8_t
     Turret,
     Missile,
     Drone,
+    Gem,
+    Exotic,  // rare and special materials
 };
 
 struct PriceRange
@@ -54,9 +56,12 @@ struct Item
     float volume;
     float density;
     PriceRange priceRange;
+    // Mined at once, rare ones are found piece by piece
+    uint32_t harvestAmount = 10;
 
     GenericHandle worldTexture = GenericHandle::Invalid();
     GenericHandle iconTexture = GenericHandle::Invalid();
+    string icon;  // name of the icon texture, also used by the UI
 
     static Item fromYaml(const YAML::Node& node, mod::ResourceMap& resourceMap);
 };

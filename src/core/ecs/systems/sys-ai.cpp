@@ -1,3 +1,4 @@
+#include <reaction.hpp>
 #include <sys-ai.hpp>
 
 namespace ecs
@@ -29,6 +30,17 @@ void sysAiImpl(world::Sector* sector, float dt, PtrHandle* ptrHandle)
             if (ai.active)
             {
                 staggerFirstRun(ai, entityId, ptrHandle->frameCnt);
+                if (ptrHandle->frameCnt >= ai.nextReaction)
+                {
+                    auto* stack =
+                        sector->getTaskSystem().getTaskStack(ai.stackHandle);
+                    ai::TaskFunArgs args = {
+                        entityId, entity, ptrHandle, &ai.nextRunFrame, sector};
+                    if (stack)
+                    {
+                        ai::react(&args, ai, *stack);
+                    }
+                }
                 if (ptrHandle->frameCnt < ai.nextRunFrame)
                 {
                     // LG_D("sysAi: nextRunFrame: {}, frameCnt: {}",

@@ -21,6 +21,7 @@ template <class T> struct DmWindow : public DataModel
         widget::Button::RegisterType(constructor);
         widget::Checkbox::RegisterType(constructor);
         widget::RadioButtons<int>::RegisterType(constructor);
+        widget::Select::RegisterType(constructor);
         T::RegisterType(constructor);
 
         if (auto handle = constructor.RegisterStruct<DmWindow>())

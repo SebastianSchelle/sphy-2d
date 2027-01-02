@@ -8,6 +8,7 @@ target_sources(sphy_core_game_objects_libs INTERFACE
     lib-projectile.cpp
     lib-item.cpp
     lib-asteroid.cpp
+    lib-race.cpp
     lib-recipes.cpp
     lib-sfx.cpp
 )

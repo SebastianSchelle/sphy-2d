@@ -139,12 +139,14 @@ struct GeneralInfo
     string inertia = "0";
     /** Display: kN·m (game torque N·m = value × 1000). Hull only. */
     string internalGyroTorque = "10";
+    string internalVolume = "0";  // [m^3]
     string shipClass = "Drone";
     float widthVal = 0.0f;
     float lengthVal = 0.0f;
     float massVal = 1000.0f;
     float inertiaVal = 0.0f;
     float internalGyroTorqueVal = 10000.0f;
+    float internalVolumeVal = 0.0f;
     def::ShipClass shipClassVal = def::ShipClass::Drone;
     float colliderRestitutionVal = 0.1f;
     StorageVolumesInfo storageVolumes;
@@ -197,7 +199,7 @@ struct ChildEntryInfo
     string asteroidName;
     /** How many of this child asteroid spawn when the parent breaks apart. */
     string count = "1";
-    uint8_t countVal = 1;
+    float countVal = 1.0f;  // 0.3: one in 30 % of the cases
 };
 
 struct AsteroidInfo
@@ -222,6 +224,15 @@ struct ModuleInfo
     float massVal = 1000.0f;
     /** Textures-lib key written to module `base-texture` (`module.texturesBase`). */
     string baseTexture;
+    /** Written to `top-texture`, drawn above the turret. No editor yet. */
+    vector<TextureInfo> topTextures;
+    /** Turrets in bays: rotation center [m] and direction of the angle 0
+     * [deg], `data.turret-offset` / `data.turret-rot` */
+    string turretOffsetX = "0";
+    string turretOffsetY = "0";
+    string turretRot = "0";
+    vec2 turretOffsetVal = vec2(0.0f);
+    float turretRotVal = 0.0f;
     /** Display: MN (game max-thrust in N = MN × 1e6). */
     string maxThrust = "0.10";
     float maxThrustVal = 100000.0f;
@@ -243,13 +254,8 @@ struct ModuleInfo
     /** `data.rot-speed` — turret traverse rate (rad/s). */
     string turretRotSpeed = "1";
     float turretRotSpeedVal = 1.0f;
-    /** `data.min-angle` / `data.max-angle` — rotation limits (deg), 0 = forward. */
-    string turretMinAngle = "-180";
-    float turretMinAngleVal = -180.0f;
     // Sounds (sfx-*) and fire, not editable but kept when saving
     std::map<string, YAML::Node> sfx;
-    string turretMaxAngle = "180";
-    float turretMaxAngleVal = 180.0f;
     /** Projectile-like turret params (`proj-dmg`, `exit-speed`, `reload-time`). */
     string turretExitSpeed = "1000";
     float turretExitSpeedVal = 1000.0f;
@@ -481,9 +487,6 @@ class ModdingTools
     void drawThrusterManeuverSlot(gfx::RenderEngine& renderer,
                                  const SlotInfo& slot,
                                  bool selected);
-    void drawInternalSlot(gfx::RenderEngine& renderer,
-                          const SlotInfo& slot,
-                          bool selected);
     void drawBaySlot(gfx::RenderEngine& renderer,
                      const SlotInfo& slot,
                      bool selected);

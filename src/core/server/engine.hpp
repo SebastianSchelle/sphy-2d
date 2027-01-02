@@ -1,6 +1,7 @@
 #ifndef ENGINE_HPP
 #define ENGINE_HPP
 
+#include "comp-ai.hpp"
 #include "comp-ident.hpp"
 #include "comp-struct.hpp"
 #include "debug-stream.hpp"
@@ -12,8 +13,8 @@
 #include "registry-mapping.hpp"
 #include "std-inc.hpp"
 #include "systems.hpp"
-#include "world-setup.hpp"
 #include "world-def.hpp"
+#include "world-setup.hpp"
 #include <asset-factory.hpp>
 #include <atomic>
 #include <boost/asio.hpp>
@@ -24,6 +25,7 @@
 #include <config-manager/config-manager.hpp>
 #include <control-def.hpp>
 #include <cstdint>
+#include <faction.hpp>
 #include <functional>
 #include <item-lib.hpp>
 #include <lib-hull.hpp>
@@ -33,11 +35,11 @@
 #include <protocol.hpp>
 #include <ptr-handle.hpp>
 #include <rand-gen.hpp>
+#include <ship-details.hpp>
 #include <string>
 #include <task-system.hpp>
 #include <work-distributor.hpp>
 #include <world.hpp>
-#include <faction.hpp>
 
 namespace ecs
 {
@@ -176,23 +178,33 @@ class Engine
     /** Spawns the exactly defined objects, returns the ship of the player */
     ecs::EntityId populateFromSetup();
     /** Returns the first ship if needPlayerShip is set */
+    /** Up to max of some items which fit into the storage */
+    void addRandomCargo(ecs::EntityId ship, world::Sector& sector, int max);
     ecs::EntityId populateRandom(bool needPlayerShip,
                                  dipl::FactionHandle playerFaction);
     ecs::EntityId spawnSetupShip(const ShipSetup& ship, uint32_t idx);
     /** At an exact position instead of its placement, with subordinates */
     ecs::EntityId spawnSetupShip(const ShipSetup& ship,
+                                 gobj::ShipRecipeHandle recipe,
                                  const def::SectorCoords& coords,
                                  float rot,
                                  const vec2& vel,
                                  const string& faction);
     void spawnSubordinates(const ShipSetup& ship,
+                           gobj::ShipRecipeHandle recipe,
                            ecs::EntityId superior,
                            const def::SectorCoords& coords,
                            float rot,
                            const vec2& vel,
                            const string& faction);
     /** Radius of the hull, 0 if the recipe is unknown */
-    float getRecipeSize(const string& recipe);
+    float getRecipeSize(gobj::ShipRecipeHandle recipe);
+    /** Races with ships, for the factions with a random one */
+    void pickRaces(vector<gobj::RaceHandle>& races);
+    bool hasRole(const gobj::ShipRecipe& recipe, RandomShipSetup::Role role);
+    /** The defined recipe or a random one of the race of the faction */
+    gobj::ShipRecipeHandle pickRecipe(const ShipSetup& ship,
+                                      const string& faction);
     void spawnSetupAsteroid(const AsteroidSetup& asteroid, uint32_t idx);
     void spawnSetupItem(const ItemSetup& item, uint32_t idx);
     dipl::FactionHandle getFactionHandle(const string& id) const;
@@ -203,6 +215,24 @@ class Engine
     /** @param queue  after the current tasks, else they are replaced */
     /** Tasks of the ships which the client has selected */
     void clientUpdTaskPaths(def::ClientInfo* clientInfo, long frametime);
+    /** Of the ship which is shown in the info window of the client */
+    void clientUpdShipDetails(def::ClientInfo* clientInfo);
+    /** Only for ships of the own faction, null if it is not allowed */
+    world::Sector* findCommandedShip(const def::ClientInfo* clientInfo,
+                                     ecs::EntityId shipId,
+                                     entt::entity& ship);
+    /** Puts cargo into space, behind the ship */
+    void ejectCargo(const def::ClientInfo* clientInfo,
+                    ecs::EntityId shipId,
+                    gobj::ItemHandle itemHandle,
+                    uint32_t quantity);
+    void setShipDefaultTask(const def::ClientInfo* clientInfo,
+                            ecs::EntityId shipId,
+                            const shipdetails::TaskSettings& settings);
+    /** Sends the details and tasks of all selected ships at once */
+    void updateShipInfos();
+    /** Ends the manual control of the ship by a player */
+    void startAutopilot(ecs::EntityId entityId, ecs::Ai& ai);
     void addShipTask(ecs::EntityId entityId,
                      const ai::taskdata::TaskData& task,
                      bool queue);
@@ -228,6 +258,9 @@ class Engine
                                         ecs::EntityId entityId,
                                         bool isAttachment = false);
     void clientUpdRealtime(def::ClientInfo* clientInfo, long frameTime);
+    /** All beams in hearing distance, or only new and destroyed ones */
+    void
+    clientUpdBeams(def::ClientInfo* clientInfo, long frametime, bool snapshot);
     /** Ships which are not visible, but their thrusters are audible */
     void clientUpdAudibleShips(def::ClientInfo* clientInfo, long frametime);
     void clientUpdGeneral(def::ClientInfo* clientInfo, long frametime);
@@ -272,6 +305,7 @@ class Engine
     long intRealtime;
     long intDebug;
     long intTaskPaths;
+    long intShipDetails;
     DebugStream debugStream;
     EventDispatcher eventDispatcher;
 

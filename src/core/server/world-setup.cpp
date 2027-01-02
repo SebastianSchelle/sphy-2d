@@ -168,6 +168,18 @@ ShipSetup::Task readTask(const YAML::Node& node)
     {
         return ShipSetup::Task::SectorMine;
     }
+    if (task == "sector-salvage")
+    {
+        return ShipSetup::Task::SectorSalvage;
+    }
+    if (task == "sector-repair")
+    {
+        return ShipSetup::Task::SectorRepair;
+    }
+    if (task == "sector-resupply")
+    {
+        return ShipSetup::Task::SectorResupply;
+    }
     if (task == "sector-collect")
     {
         return ShipSetup::Task::SectorCollect;
@@ -238,19 +250,22 @@ ShipSetup readSubordinate(const YAML::Node& node)
     using ecs::Occupation;
     checkKeys(node,
               {"recipe",
+               "role",
+               "length",
                "count",
                "occupation",
                "behaviour",
                "turrets",
                "hull",
                "shield",
+               "fuel",
                "cargo",
                "tactics",
                "subordinates"});
     ShipSetup ship = readShipData(node);
-    if (ship.recipe.empty())
+    if (ship.recipe.empty() && !node["role"] && !node["length"])
     {
-        fail(node, "subordinates need a recipe");
+        fail(node, "subordinates need a recipe, role or length");
     }
     readEnum(node,
              "occupation",
@@ -258,6 +273,9 @@ ShipSetup readSubordinate(const YAML::Node& node)
              {{"escort", Occupation::Escort},
               {"idle", Occupation::Idle},
               {"sector-mine", Occupation::SectorMine},
+              {"sector-salvage", Occupation::SectorSalvage},
+              {"sector-repair", Occupation::SectorRepair},
+              {"sector-resupply", Occupation::SectorResupply},
               {"sector-collect", Occupation::SectorCollect},
               {"sector-patrol", Occupation::SectorPatrol},
               {"hunt", Occupation::Hunt}});
@@ -307,13 +325,17 @@ ShipSetup readShip(const YAML::Node& node)
 {
     checkKeys(node,
               {"recipe",
+               "role",
+               "length",
                "player",
                "faction",
                "task",
+               "wreck",
                "waypoints",
                "turrets",
                "hull",
                "shield",
+               "fuel",
                "cargo",
                "tactics",
                "subordinates"},
@@ -327,11 +349,31 @@ ShipSetup readShipData(const YAML::Node& node)
     ShipSetup ship;
     ship.place = readPlacement(node);
     read(node, "recipe", ship.recipe);
+    if (!ship.recipe.empty() && (node["role"] || node["length"]))
+    {
+        fail(node, "role and length are only for random ships");
+    }
+    readEnum(node,
+             "role",
+             ship.random.role,
+             {{"any", RandomShipSetup::Role::Any},
+              {"combat", RandomShipSetup::Role::Combat},
+              {"repair", RandomShipSetup::Role::Repair}});
+    readVec(node, "length", ship.random.length);
+    if (!(ship.random.length.x <= ship.random.length.y))
+    {
+        fail(node, "length has to be [min, max]");
+    }
     read(node, "player", ship.player);
     read(node, "faction", ship.faction);
     if (ship.player && ship.place.count != 1)
     {
         fail(node, "the player can only have one ship");
+    }
+    read(node, "wreck", ship.wreck);
+    if (ship.wreck && (ship.player || node["task"] || node["subordinates"]))
+    {
+        fail(node, "a wreck has no player, task or subordinates");
     }
     if (const YAML::Node task = node["task"])
     {
@@ -371,6 +413,14 @@ ShipSetup readShipData(const YAML::Node& node)
     {
         fail(node, "hull has to be > 0 and <= 1, shield 0..1");
     }
+    if (node["fuel"])
+    {
+        read(node, "fuel", ship.fuel.emplace());
+        if (!(*ship.fuel >= 0.0f && *ship.fuel <= 1.0f))
+        {
+            fail(node, "fuel has to be 0..1");
+        }
+    }
     if (const YAML::Node turrets = node["turrets"])
     {
         const string mode = turrets.as<string>();
@@ -394,7 +444,11 @@ ShipSetup readShipData(const YAML::Node& node)
               {"strafe", ecs::AttackTactics::Strafe},
               {"keep-range", ecs::AttackTactics::KeepRange},
               {"broadside", ecs::AttackTactics::Broadside}});
-    if (const YAML::Node cargo = node["cargo"])
+    if (const YAML::Node cargo = node["cargo"]; cargo && cargo.IsScalar())
+    {
+        read(node, "cargo", ship.randomCargo);
+    }
+    else if (cargo)
     {
         if (!cargo.IsMap())
         {
@@ -443,17 +497,24 @@ float Placement::getRot(misc::RandGen& rand) const
 WorldSetup WorldSetup::fromYaml(const YAML::Node& root)
 {
     WorldSetup setup;
+    if (const YAML::Node seed = root["seed"]; seed && seed.IsMap())
+    {
+        string value;
+        read(seed, "world-gen", value);
+        setup.randomSeed = value == "random";
+    }
     forEach(root["factions"],
             [&setup](const YAML::Node& node)
             {
-                checkKeys(node, {"id", "name", "description"});
+                checkKeys(node, {"id", "name", "description", "race"});
                 FactionSetup faction;
                 read(node, "id", faction.id);
                 if (faction.id.empty())
                 {
                     fail(node, "faction without id");
                 }
-                faction.name = faction.id;
+                read(node, "race", faction.race);
+                faction.name = faction.race.empty() ? faction.id : "";
                 read(node, "name", faction.name);
                 read(node, "description", faction.description);
                 setup.factions.push_back(faction);

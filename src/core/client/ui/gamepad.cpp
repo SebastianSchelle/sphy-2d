@@ -7,6 +7,9 @@ namespace ui
 namespace
 {
 
+// Smaller changes of a stick are noise, 0..1
+constexpr float MIN_STICK_MOVEMENT = 0.1f;
+
 /** Nothing is pressed, the triggers are -1 in this state */
 GLFWgamepadstate getIdleState()
 {
@@ -41,8 +44,7 @@ vec2 Gamepad::filterStick(const vec2& raw, const StickConfig& config)
 bool Gamepad::isUsed() const
 {
     return std::ranges::any_of(buttons, [](bool pressed) { return pressed; })
-           || std::ranges::any_of(axes,
-                                  [](float value) { return value != 0.0f; });
+           || sticksMoved;
 }
 
 string Gamepad::createMapping(const string& guid,
@@ -239,6 +241,17 @@ void Gamepad::process(const GLFWgamepadstate& state,
                 },
                 InputEvent::GamepadAxisData{.value = values[i]});
         }
+    }
+
+    sticksMoved = false;
+    for (size_t i = 0; i < axes.size(); ++i)
+    {
+        sticksMoved |=
+            std::abs(axes[i] - lastMovedAxes[i]) > MIN_STICK_MOVEMENT;
+    }
+    if (sticksMoved)
+    {
+        lastMovedAxes = axes;
     }
 }
 

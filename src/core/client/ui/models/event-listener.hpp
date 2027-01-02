@@ -78,6 +78,14 @@ class EventListener
             onClickClbs.emplace(id, clb);
         }
     }
+    /** For several widgets with the same id */
+    void registerOnchangeFun(const string& id, OnChangeClb clb)
+    {
+        if (clb)
+        {
+            onChangeClbs.emplace(id, clb);
+        }
+    }
     template <class T> void registerOnclick(const T& model);
     template <class T> void createOnclick(T& model, OnClickClb clb);
     template <class T> void registerOnchange(const T& model);

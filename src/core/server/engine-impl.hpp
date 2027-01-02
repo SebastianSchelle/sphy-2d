@@ -224,7 +224,7 @@ void Engine::sendOpoolData(
     prot::MsgComposer mcomp(net::SendType::UDP, client->connectData.udpEndpoint);
     if (sector)
     {
-        mcomp.startCommand(cmdId, 0);
+        mcomp.startCommand(cmdId, CMD_FLAG_SNAPSHOT);
         mcomp.ser->value4b(sector->getId());
         mcomp.ser->value8b(frametime);
         sector->foreachOpool<T>(
@@ -237,17 +237,14 @@ void Engine::sendOpoolData(
                 {
                     mcomp.execute(sendQueue);
                     mcomp.resetData();
-                    mcomp.startCommand(cmdId, 0);
+                    mcomp.startCommand(cmdId, CMD_FLAG_SNAPSHOT);
                     mcomp.ser->value4b(sector->getId());
                     mcomp.ser->value8b(frametime);
                 }
                 return con::FreeVecForeachRet::OK;
             });
-        if (mcomp.ser->adapter().currentWritePos()
-            > prot::MsgComposer::HeaderSize + 12)
-        {
-            mcomp.execute(sendQueue);
-        }
+        // Also without objects, so the client knows that there are none
+        mcomp.execute(sendQueue);
     }
 }
 
@@ -263,32 +260,38 @@ void Engine::sendOpoolChanges(
                        T&,
                        typename con::FreeVec<T>::Handle handle)> serClb)
 {
-    prot::MsgComposer mc(net::SendType::UDP, client->connectData.udpEndpoint);
-    auto start = [&]()
+    auto send = [&](uint8_t flags, auto&& visit)
     {
-        mc.startCommand(cmdId, 0);
-        mc.ser->value4b(sector->getId());
-        mc.ser->value8b(frametime);
-    };
-    auto add = [&](T& item, typename con::FreeVec<T>::Handle handle)
-    {
-        serClb(*mc.ser, item, handle);
-        if (mc.ser->adapter().currentWritePos() + junkSize
-            > prot::kMaxSerializedChunkBytes)
+        prot::MsgComposer mc(net::SendType::UDP,
+                             client->connectData.udpEndpoint);
+        auto start = [&]()
+        {
+            mc.startCommand(cmdId, flags);
+            mc.ser->value4b(sector->getId());
+            mc.ser->value8b(frametime);
+        };
+        start();
+        visit(
+            [&](T& item, typename con::FreeVec<T>::Handle handle)
+            {
+                serClb(*mc.ser, item, handle);
+                if (mc.ser->adapter().currentWritePos() + junkSize
+                    > prot::kMaxSerializedChunkBytes)
+                {
+                    mc.execute(sendQueue);
+                    mc.resetData();
+                    start();
+                }
+            });
+        if (mc.ser->adapter().currentWritePos()
+            > prot::MsgComposer::HeaderSize + 12)
         {
             mc.execute(sendQueue);
-            mc.resetData();
-            start();
         }
     };
-    start();
-    pool.foreachNew(add);
-    pool.foreachDestroyed(add);
-    if (mc.ser->adapter().currentWritePos()
-        > prot::MsgComposer::HeaderSize + 12)
-    {
-        mc.execute(sendQueue);
-    }
+    send(0, [&pool](auto&& clb) { pool.foreachNew(clb); });
+    send(CMD_FLAG_DESTROYED,
+         [&pool](auto&& clb) { pool.foreachDestroyed(clb); });
 }
 
 }  // namespace sphys

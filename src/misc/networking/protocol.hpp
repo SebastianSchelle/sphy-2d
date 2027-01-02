@@ -5,6 +5,11 @@
 #include <std-inc.hpp>
 
 #define CMD_FLAG_RESP 0x01
+// Object pools: all objects of the sector in the visible area are sent with
+// this time, missing ones do not exist anymore
+#define CMD_FLAG_SNAPSHOT 0x02
+// Object pools: last samples of destroyed objects
+#define CMD_FLAG_DESTROYED 0x04
 
 #define CMDAT_PREP(sType, cmd, flags)                                          \
     net::CmdQueueData cmdData;                                                 \
@@ -163,6 +168,19 @@ const uint16_t CONTROL_RELEASED = 0x0024;  // see def::ThirdPersonControl
 // see task-path.hpp
 const uint16_t SUB_TASK_PATHS = 0x0025;
 const uint16_t UPD_TASK_PATHS = 0x0026;
+// see ship-details.hpp
+const uint16_t SUB_SHIP_DETAILS = 0x0027;
+const uint16_t UPD_SHIP_DETAILS = 0x0028;
+const uint16_t SEL_CMD_EJECT = 0x0029;
+const uint16_t SEL_CMD_DEFAULT_TASK = 0x002A;
+const uint16_t SEL_CMD_TURRET_ASSIGN = 0x002B;   // turret to a group
+const uint16_t SEL_CMD_TURRET_GROUP = 0x002C;    // settings of a group
+const uint16_t SEL_CMD_MINE = 0x002D;            // as SEL_CMD_ATTACK
+const uint16_t SEL_CMD_COLLECT_FILTER = 0x002E;  // ship, ecs::CollectFilter
+const uint16_t SEL_CMD_SALVAGE = 0x0030;         // as SEL_CMD_ATTACK
+const uint16_t SEL_CMD_COMBAT = 0x002F;          // ship, ecs::Combat
+const uint16_t SEL_CMD_REPAIR = 0x0031;          // as SEL_CMD_ATTACK
+const uint16_t SEL_CMD_RESUPPLY = 0x0032;        // as SEL_CMD_ATTACK
 
 
 const uint16_t SEND_DATA_PROJ = 0x1000;

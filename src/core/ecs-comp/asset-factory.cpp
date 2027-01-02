@@ -2,6 +2,7 @@
 #include "sector.hpp"
 #include <asset-factory.hpp>
 #include <comp-ai.hpp>
+#include <comp-collect-filter.hpp>
 #include <comp-combat.hpp>
 #include <comp-gfx.hpp>
 #include <comp-ident.hpp>
@@ -11,6 +12,7 @@
 #include <comp-struct.hpp>
 #include <comp-subordinate.hpp>
 #include <comp-tag.hpp>
+#include <comp-turret-groups.hpp>
 #include <comp-turret.hpp>
 #include <wreck.hpp>
 #ifdef SERVER
@@ -116,6 +118,8 @@ void ComponentFactory::registerAllComponents()
     registerComponent<ecs::Superior>();
     registerComponent<ecs::Wreck>();
     registerComponent<ecs::Combat>();
+    registerComponent<ecs::TurretGroups>();
+    registerComponent<ecs::CollectFilter>();
 }
 
 AssetFactory::AssetFactory() {}

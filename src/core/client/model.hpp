@@ -27,6 +27,7 @@
 #include <obj-pool-client.hpp>
 #include <optional>
 #include <random>
+#include <ship-panel.hpp>
 #include <std-inc.hpp>
 #include <task-paths.hpp>
 #include <thruster-fire.hpp>
@@ -186,8 +187,10 @@ class Model
     ConcurrentQueue<net::CmdQueueData> sendQueue;
     ConcurrentQueue<net::CmdQueueData> receiveQueue;
 
+    /** @param add  to the selection, else it is replaced */
     ecs::EntityId clickEntityAtWorldPos(gfx::RenderEngine& renderer,
-                                        const def::SectorCoords& sectorCoords);
+                                        const def::SectorCoords& sectorCoords,
+                                        bool add = false);
     /**
      * Finds the object with a collider (ecs or object pool) at sectorCoords.
      * Currently selected entities are ignored.
@@ -219,7 +222,14 @@ class Model
     /** @param command  SEL_CMD_FOLLOW or SEL_CMD_ATTACK */
     void selectedEntitiesTargetCmd(uint16_t command,
                                    const ecs::EntityId& target,
-                                   bool queue);
+                                   bool queue)
+    {
+        sendTargetCmd(selectedEntities, command, target, queue);
+    }
+    void sendTargetCmd(const vector<ecs::EntityId>& ships,
+                       uint16_t command,
+                       const ecs::EntityId& target,
+                       bool queue);
     void gotoModdingTools();
     void gotoAtlasDebug();
     void setClientViewRect(const def::ClientViewRect& cvr)
@@ -237,6 +247,38 @@ class Model
         return thirdPersonControl;
     }
 
+    /** Actions of the info window for the selected ship */
+    void ejectCargo(const GenericHandle& item)
+    {
+        shipPanel.eject(item);
+    }
+    void setDefaultTask(const shipdetails::TaskSettings& settings)
+    {
+        shipPanel.setDefaultTask(settings);
+    }
+    std::optional<ui::DmShipTask::Values> getShipTaskValues()
+    {
+        return shipPanel.getTaskValues(*modManager);
+    }
+    void assignTurret(size_t module, size_t group)
+    {
+        shipPanel.assignTurret(module, group);
+    }
+    void configureTurretGroup(size_t group, const ecs::TurretGroup& settings)
+    {
+        shipPanel.configureTurretGroup(group, settings);
+    }
+    void setCombat(const ecs::Combat& combat)
+    {
+        shipPanel.setCombat(combat);
+    }
+    void setCollectFilter(const ecs::CollectFilter& filter)
+    {
+        shipPanel.setCollectFilter(filter);
+    }
+    /** Name and amount of items at a position, else of the hovered asteroid */
+    vector<string> describeObjectsAt(gfx::RenderEngine& renderer,
+                                     const def::SectorCoords& sectorCoords);
     const std::vector<ecs::EntityId>& getSelectedEntities() const
     {
         return selectedEntities;
@@ -361,7 +403,8 @@ class Model
         size_t juckSize,
         std::function<void(world::Sector* sector,
                            bitsery::Deserializer<InputAdapter>& cmddes,
-                           long frametime)> clb);
+                           long frametime)> clb,
+        std::function<void(world::Sector* sector, long time)> onSnapshot);
     void notifyReady();
     void handleActiveEntitySwitched(bitsery::Deserializer<InputAdapter>& cmddes,
                                     size_t dataEndPos);
@@ -376,10 +419,13 @@ class Model
     struct ShipLook
     {
         float damage;  // 0..1, wrecks: 1 (burning)..2 (cold)
+        float removed = 0.0f;  // 0..1, part which was salvaged
         uint32_t id;   // for a different look of each object
+
+        gfx::RenderEngine::ShipDamage getDamage(uint32_t textureIdx) const;
     };
 
-    /** Selectable entity at a position, may be invalid */
+    /** Selectable entity at a position, may be invalid. Wrecks come last */
     ecs::EntityId findEntityAt(gfx::RenderEngine& renderer,
                                const def::SectorCoords& sectorCoords);
     /** Requests the active, hovered and selected entities from the server */
@@ -391,6 +437,41 @@ class Model
     void drawTaskPaths(gfx::RenderEngine& renderer);
     /** Only if the selection has changed */
     void subscribeTaskPaths();
+    /** Info window on the map, only if exactly one ship is selected */
+    /** Items are no entities, only one of them can be selected */
+    struct SelectedItem
+    {
+        uint32_t sectorId;
+        GenericHandle32 handle;
+        bool operator==(const SelectedItem&) const = default;
+    };
+
+    void updateShipPanel();
+    /** Info window of the selected asteroid or item */
+    void updateObjectInfo();
+    /** nullptr if the entity is no asteroid */
+    const ecs::Asteroid* findAsteroid(const ecs::EntityId& id);
+    bool isWreck(const ecs::EntityId& id);
+    /** nullptr if none is selected or if it does not exist anymore */
+    const opool::ItemClient* getSelectedItem();
+    void selectItem(const SelectedItem& item);
+    void drawSelectedItem(gfx::RenderEngine& renderer);
+    void drawAsteroidFrame(gfx::RenderEngine& renderer,
+                           game_entity entity,
+                           bool selected);
+    /** Selected ships with turrets for this work, e.g. Mining */
+    vector<ecs::EntityId> findSelectedWith(def::DamageType type);
+    /** Selected ships of the same faction, except the target itself */
+    vector<ecs::EntityId>
+    findHelpers(const ecs::EntityId& target,
+                const std::function<bool(const ecs::EntityId&)>& canHelp);
+    using ItemCallback = std::function<bool(const GenericHandle32& handle,
+                                            const opool::ItemClient& item,
+                                            const vec2& pos)>;
+    /** Only visible items, until the callback returns false */
+    void findItemsAt(gfx::RenderEngine& renderer,
+                     const def::SectorCoords& sectorCoords,
+                     const ItemCallback& clb);
     void drawSelectionFrame(gfx::RenderEngine& renderer,
                             ecs::EntityId entityId,
                             bool selected);
@@ -437,6 +518,13 @@ class Model
     /** Average of the turrets, 0: no projectiles */
     float getProjectileSpeed(game_entity ship);
     void makeWreck(const event::ShipWrecked& ev);
+    void applyWreckState(const event::WreckState& state);
+    /** Small explosions in wrecks which are salvaged or shot at */
+    void updateDamagedWrecks(float dt);
+    /** Hides the wreck, small metal parts fly away */
+    void breakUpWreck(ecs::EntityId entityId, bool showEffect);
+    /** Relative to the object, in its collider */
+    vec2 randomPointInside(const ecs::Collider& collider, float radius);
     /** Several explosions on the surface of a destroyed ship, see blasts */
     struct ShipExplosion
     {
@@ -503,8 +591,7 @@ class Model
                      float rot,
                      const vec2& size,
                      const int8_t parentZ,
-                     const glm::vec2& worldPos,
-                     bool useTexSize = false);
+                     const glm::vec2& worldPos);
     void drawTextures(gfx::RenderEngine& renderer,
                       const ecs::Textures& textures,
                       float rot,
@@ -516,13 +603,21 @@ class Model
                       const int8_t parentZ,
                       const glm::vec2& worldPos,
                       const ShipLook* shipLook = nullptr);
+    /** Logos of the faction on the free spots of the hull */
+    void drawFactionLogos(gfx::RenderEngine& renderer,
+                          const gobj::Hull& hull,
+                          GenericHandle faction,
+                          float rot,
+                          const glm::vec2& worldPos,
+                          const ShipLook& look);
     void drawModuleTextures(gfx::RenderEngine& renderer,
                             const ecs::Transform& parentTransform,
                             const int8_t parentZ,
                             ecs::Hull& hull,
                             const glm::vec2& worldPos,
                             float damage,
-                            float cold);
+                            float cold,
+                            float removed);
     void drawStationTextures(gfx::RenderEngine& renderer,
                              const ecs::Transform& parentTransform,
                              ecs::Station& station,
@@ -533,6 +628,7 @@ class Model
     void fastClientToServerUpdate();
 
     cfg::ConfigManager& config;
+    float factionLogoOpacity = 0.6f;
     net::TimeSync timeSyncData;
     ClientGameState gameState = ClientGameState::Init;
     AfterConnectState afterConnectState = AfterConnectState::Menu;
@@ -558,6 +654,14 @@ class Model
     DebugOverlay debugOverlay;
     TaskPaths taskPaths;
     std::vector<ecs::EntityId> taskPathShips;  // subscribed
+    ItemIcons itemIcons;
+    ShipPanel shipPanel{sendQueue, clientRegistry, itemIcons};
+    long lastShipPanelUpdate = 0;
+    long lastObjectInfoUpdate = 0;
+    std::optional<SelectedItem> selectedItem;
+    // To show the info of another object at once
+    ecs::EntityId shownObject = ecs::EntityId::Invalid();
+    std::optional<SelectedItem> shownItem;
     EventQueue eventQueue;
     struct
     {
@@ -576,6 +680,12 @@ class Model
         float fullSize = 40.0f;  // radius with full volume [m]
     } explosionSound;
     std::vector<ShipExplosion> shipExplosions;
+    struct DamagedWreck
+    {
+        ecs::EntityId entity;
+        long time;  // of the last damage
+    };
+    std::unordered_map<uint32_t, DamagedWreck> damagedWrecks;  // key: index
     ui::Crosshair crosshair;
     std::optional<vec2> aimStick;
     bool aimAtAsteroids = true;

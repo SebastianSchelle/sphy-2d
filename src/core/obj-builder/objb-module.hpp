@@ -10,6 +10,8 @@
 #include <comp-turret.hpp>
 #include <mod-manager.hpp>
 #include <objb-general.hpp>
+#include <turret-groups.hpp>
+#include <turret-tool.hpp>
 #include <world.hpp>
 
 namespace objb
@@ -22,6 +24,7 @@ struct Turret
     static bool build(ecs::PtrHandle* ptrHandle,
                       ecs::SpawnCallbackParams& params,
                       const gobj::mdata::Turret& data,
+                      const gobj::ModuleSlot& slot,
                       ecs::EntityId exceptEntId)
     {
         params.reg.emplace_or_replace<ecs::Turret>(
@@ -32,6 +35,8 @@ struct Turret
                 .data = ecs::Turret::fromGobjTurretData(data, exceptEntId),
                 .currentAngle = 0.0f,
                 .isFiring = false,
+                .minAngle = slot.minAngle,
+                .maxAngle = slot.maxAngle,
             });
         return true;
     }
@@ -78,6 +83,7 @@ struct Module
         OBJB_GUARD(slotIndex < hullItem->slots.size(),
                    "Could not spawn module. Invalid slot index")
         auto hullSlot = hullItem->slots[slotIndex];
+        const auto mount = module->calcMount(hullSlot);
         OBJB_GUARD(hullSlot.type == module->slotType,
                    "Could not spawn module. Incompatible slot type")
         OBJB_GUARD(Textures::build(ptrHandle, params, module->textures),
@@ -85,8 +91,8 @@ struct Module
         OBJB_GUARD(Transform::build(ptrHandle, params), "");
         OBJB_GUARD(AnchorFixed::build(ptrHandle,
                                       params,
-                                      ecs::AnchorFixed{.pos = hullSlot.pos,
-                                                       .rot = hullSlot.rot,
+                                      ecs::AnchorFixed{.pos = mount.pos,
+                                                       .rot = mount.rot,
                                                        .ref = parent}),
                    "Failed to build module anchor")
         reg->emplace_or_replace<ecs::Module>(
@@ -111,12 +117,16 @@ struct Module
                     Turret::build(ptrHandle,
                                   params,
                                   std::get<gobj::mdata::Turret>(module->data),
+                                  hullSlot,
                                   parent),
                     "");
                 OBJB_GUARD(Ai::build(ptrHandle,
                                      params,
                                      ai::taskdata::Turret{
-                                         ai::taskdata::Turret::Mode::Mine,
+                                         ai::turretgroups::getDefaultMode(
+                                             *ptrHandle->modManager,
+                                             std::get<gobj::mdata::Turret>(
+                                                 module->data)),
                                          ai::taskdata::Turret::ConfigMine{}}),
                            "Failed to add Ai to turret module")
                 break;

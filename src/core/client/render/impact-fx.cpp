@@ -233,4 +233,54 @@ void ImpactFx::explosion(const glm::dvec2& pos,
     }
 }
 
+void ImpactFx::breakUp(const std::vector<glm::dvec2>& points,
+                       const glm::dvec2& center,
+                       const glm::vec2& vel,
+                       float radius,
+                       EffectParticles& particles)
+{
+    Hit hit{.pos = center,
+            .normal = {1.0f, 0.0f},
+            .vel = vel,
+            .material = Material::Metal,
+            .size = 1.0f,
+            .colorABGR = 0xff50a8ff};
+    radius = std::max(radius, 1.0f);
+    for (const auto& point : points)
+    {
+        // The outer parts are faster, so the shape of the wreck expands
+        const glm::vec2 offset(point - center);
+        const glm::vec2 dir = offset / radius;
+        Particle p;
+        p.kind = ParticleKind::Scrap;
+        p.pos = point;
+        p.dir = randomDir();
+        p.vel =
+            vel + random(5.0f, 16.0f) * dir + random(0.5f, 4.0f) * randomDir();
+        p.drift = vel;
+        p.drag = 0.25f;
+        // Many small ones, few large ones
+        const float size = random(0.0f, 1.0f);
+        p.width = 0.18f + 0.55f * size * size * size;
+        p.length = p.width * random(1.1f, 2.2f);
+        p.growth = 0.85f;
+        p.spin = random(-2.5f, 2.5f);
+        p.life = random(1.8f, 4.2f);
+        p.colorABGR =
+            toABGR(random(0.45f, 0.85f) * glm::vec3(0.93f, 0.97f, 1.0f));
+        p.power = 1.0f;
+        p.seed = random(0.0f, 0.99f);
+        particles.emit(p);
+
+        hit.pos = point;
+        hit.normal =
+            glm::length(offset) > 1e-3f ? glm::normalize(offset) : randomDir();
+        emitSpark(hit, kPi, particles);
+        if (random(0.0f, 1.0f) < 0.3f)
+        {
+            emitSmoke(hit, 2.5f, 4.0f, 1.8f, 0.4f, particles);
+        }
+    }
+}
+
 }  // namespace gfx

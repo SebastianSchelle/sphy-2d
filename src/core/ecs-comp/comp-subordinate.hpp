@@ -17,7 +17,10 @@ enum class Occupation : uint8_t
     SectorMine,     // mines asteroids in the sector
     SectorCollect,  // collects items in the sector
     SectorPatrol,
-    Hunt,  // attacks all enemies in the sector
+    Hunt,            // attacks all enemies in the sector
+    SectorSalvage,   // salvages wrecks in the sector
+    SectorRepair,    // repairs ships in the sector, comrades first
+    SectorResupply,  // as SectorRepair, delivers fuel
 };
 
 /** Reaction of an escort to enemies, it always shoots at the ones in range */

@@ -174,10 +174,18 @@ EXT_SER(FactionId, SER_FACTION_ID)
 EXT_DES(FactionId, SER_FACTION_ID)
 
 /** Invalid if the entity has no faction */
-inline GenericHandle getFaction(const entt::registry& reg, entt::entity entity)
+template <typename Registry>
+inline GenericHandle getFaction(const Registry& reg,
+                                typename Registry::entity_type entity)
 {
-    const auto* id = reg.try_get<FactionId>(entity);
+    const auto* id = reg.template try_get<FactionId>(entity);
     return id ? id->faction : GenericHandle::Invalid();
+}
+
+/** Help is only given to the own faction, there are no relations yet */
+inline bool isFriendly(const GenericHandle& own, const GenericHandle& other)
+{
+    return own == other && own != GenericHandle::Invalid();
 }
 
 }  // namespace ecs
